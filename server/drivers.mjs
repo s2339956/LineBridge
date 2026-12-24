@@ -69,11 +69,12 @@ export class LineDriver {
     transport ??= (url, init) => lineFetch(url, { ...init, dispatcher: this.dispatcher });
     this.client = new BaseClient({ device: account.device, storage, legy: { encrypted: 'auto' },
       fetch: async request => {
+        rpcGuard.retainSignal(request.signal);
         const signal = AbortSignal.any([this.abort.signal, request.signal, this.requestSignal.getStore()].filter(Boolean));
         const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer();
         return transport(request.url, { method: request.method, headers: request.headers, body, redirect: request.redirect, signal });
       } });
-    guardRpcTransport(this.client,{driverSignal:this.abort.signal,receiverSignal:()=>this.requestSignal.getStore(),networkTransport});
+    const rpcGuard=guardRpcTransport(this.client,{driverSignal:this.abort.signal,receiverSignal:()=>this.requestSignal.getStore(),networkTransport});
     this.client.on('qrcall', url => events.qr(url));
     this.client.on('pincall', pin => events.pin(String(pin)));
     this.client.on('update:authtoken', token => {
@@ -180,8 +181,12 @@ export class LineDriver {
   }
   async read(chat,limit,cursor) {
     if(chat.kind==='openchat') {
-      const response=await this.client.square.fetchSquareChatEvents({squareChatMid:chat.id,limit,direction:'BACKWARD',...(cursor ? {syncToken:cursor} : {})});
-      return {messages:await this.resolveMessageNames(chat,squareMessages(response).slice(-limit)),cursor:response.syncToken ?? null,coverage:'A bounded page of OpenChat events; media content is not downloaded.'};
+      // LINE answers BACKWARD without a token with an empty page. A FORWARD start returns
+      // the latest window, and the token of its oldest message then pages BACKWARD.
+      const response=await this.client.square.fetchSquareChatEvents({squareChatMid:chat.id,...(cursor ? {limit,direction:'BACKWARD',syncToken:cursor} : {limit:100,direction:'FORWARD'})});
+      const messages=squareMessages(response).slice(-limit),events=response.events ?? [];
+      const oldest=messages.length?events.find(event=>squareMessages({events:[event]})[0]?.id===messages[0].id):null;
+      return {messages:await this.resolveMessageNames(chat,messages),cursor:oldest?.syncToken ?? (events.length ? response.syncToken ?? null : null),coverage:'A bounded page of OpenChat events; media content is not downloaded.'};
     }
     if(cursor) fail(400,'cursor_unsupported','Personal chats support recent messages only in this version.');
     // v0.1.3 lacks the convenience wrapper. These field IDs match the LINE Talk RPC.
