@@ -10,6 +10,8 @@ export function capture(store,vault,account,chat,message){
     const eventId=randomUUID(),cipher=vault.seal(message,`message:${eventId}`);
     const inserted=store.db.prepare('INSERT OR IGNORE INTO messages(event_id,account_id,chat_id,message_id,cipher,at) VALUES(?,?,?,?,?,?)').run(eventId,account,chat,message.id,cipher,new Date().toISOString());
     if(!inserted.changes)return null;
+    // Only the adapters set this top-level field, on a failed decryption; message text cannot reach it.
+    if(typeof message.unavailableReason==='string'){const key=`unreadable:${account}:${chat}`;store.setSetting(key,store.setting(key,0)+1);}
     indexMessage(store,vault,Number(inserted.lastInsertRowid),message);
     return Number(inserted.lastInsertRowid);
   });
@@ -49,5 +51,6 @@ export function monitorStatus(store,account,streams={},connectionStatus='connect
   // Per chat: one index seek for MAX(seq), then one row lookup for its capture time.
   const last=store.db.prepare('SELECT (SELECT at FROM messages WHERE seq=(SELECT MAX(seq) FROM messages WHERE account_id=? AND chat_id=?)) AS at');
   const rooms=chats.map(c=>({chatId:c.id,lastCapturedAt:last.get(account,c.id).at??null}));
-  return {enabled,status:!enabled?'off':connectionStatus!=='connected'?'disconnected':values.some(v=>v.health==='retrying')?'retrying':values.some(v=>['running','polling'].includes(v.status))?'running':'waiting',health,checkedAt:new Date(now).toISOString(),intervalSeconds,staleAfterMs,streams,rooms,...counts,retention:null,retentionPolicy:'until_account_removed',searchable:true};
+  const unreadable=chatIds?chatIds.reduce((n,c)=>n+store.setting(`unreadable:${account}:${c}`,0),0):store.db.prepare("SELECT value FROM settings WHERE key LIKE ?").all(`unreadable:${account}:%`).reduce((n,r)=>n+JSON.parse(r.value),0);
+  return {enabled,status:!enabled?'off':connectionStatus!=='connected'?'disconnected':values.some(v=>v.health==='retrying')?'retrying':values.some(v=>['running','polling'].includes(v.status))?'running':'waiting',health,checkedAt:new Date(now).toISOString(),intervalSeconds,staleAfterMs,streams,rooms,...counts,unreadableMessages:unreadable,retention:null,retentionPolicy:'until_account_removed',searchable:true};
 }
