@@ -16,7 +16,8 @@ export async function toggleChatAccess({accountId,chatId,enabled,confirm=message
   const scope=enabled?[...new Set([...preview.chatIds,chatId])]:preview.chatIds.filter(id=>id!==chatId);
   const effective=preview.managed&&preview.gatewayEnabled?scope.filter(id=>id===chatId?enabled:preview.selectedChatIds.includes(id)):[];
   const access=!preview.managed?'存取':preview.profileSend===false?'讀取':'讀取／傳送';
-  const message=`${enabled?`開啟監控，並允許本機 AI ${access}`:`關閉監控，並移除此聊天的本機 AI ${access}權限`}？\n\n聊天：${preview.chat.name}\nID：${chatId}\n類型：${preview.chat.kind}\nProfile：${preview.profile??'尚未設定'}\n\n變更後儲存的聊天室範圍（${scope.length}）：\n${scope.join('\n')||'無'}\n\n變更後可${access}的聊天室（${effective.length}）：\n${effective.join('\n')||'無（未授權或 AI 存取已暫停）'}\n\n開啟只更新既有本機 profile；關閉監控也會阻擋其他客戶端存取此聊天。已儲存授權不代表 LINE 正在接收訊息。`;
+  const sends=preview.managed&&preview.profileSend!==false?effective.filter(id=>id===chatId||preview.sendChatIds.includes(id)):null;
+  const message=`${enabled?`開啟監控，並允許本機 AI ${access}`:`關閉監控，並移除此聊天的本機 AI ${access}權限`}？\n\n聊天：${preview.chat.name}\nID：${chatId}\n類型：${preview.chat.kind}\nProfile：${preview.profile??'尚未設定'}\n\n變更後儲存的聊天室範圍（${scope.length}）：\n${scope.join('\n')||'無'}\n\n變更後可${sends?'讀取':access}的聊天室（${effective.length}）：\n${effective.join('\n')||'無（未授權或 AI 存取已暫停）'}${sends?`\n\n變更後可傳送的聊天室（${sends.length}）：\n${sends.join('\n')||'無'}`:''}\n\n開啟只更新既有本機 profile；關閉監控也會阻擋其他客戶端存取此聊天。已儲存授權不代表 LINE 正在接收訊息。`;
   if(!await confirm(message))return {cancelled:true,state:preview};
   try{
     const saved=await request(path,{enabled,confirmed:true,snapshot:preview.snapshot});onState(saved);return {saved:true,state:saved};
