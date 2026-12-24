@@ -98,7 +98,7 @@ test('OpenChat history stays off until the user opts in, without contacting LINE
 test('a state refresh shows a history setting changed in another tab without overwriting a save in progress',async()=>{
   const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8'),cut=(from,to)=>{const start=source.indexOf(from),end=source.indexOf(to,start);assert.ok(start>=0&&end>start);return source.slice(start,end);};
   const nodes={'#account-count':{},'#account-list':{},'#account-openchat-history':{checked:false,disabled:false}},toggle=nodes['#account-openchat-history'],account={id:'a',kind:'line',openchatHistory:true},noop=()=>{};
-  const context=vm.createContext({state:{accounts:[account]},selectedAccount:'a',accountOptions:'',$:selector=>nodes[selector]??null,document:{querySelectorAll:()=>[]},escape:String,avatar:String,accountName:String,accountStatus:String,presence:String,renderAccountHealth:noop,renderDiscoveryNotice:noop,renderAutoMonitorSetting:noop});
+  const context=vm.createContext({state:{accounts:[account]},selectedAccount:'a',accountOptions:'',$:selector=>nodes[selector]??null,document:{querySelectorAll:()=>[]},escape:String,avatar:String,accountName:String,accountStatus:String,presence:String,renderAccountHealth:noop,renderDiscoveryNotice:noop,renderAutoMonitorSetting:noop,renderMaskCodesSetting:noop});
   vm.runInContext(cut('function renderAccounts(){','function renderDiscoveryNotice(')+cut('function renderOpenchatHistorySetting(','function renderAutoMonitorSetting('),context);
   context.renderAccounts();assert.equal(toggle.checked,true);
   account.openchatHistory=false;toggle.disabled=true;context.renderAccounts();assert.equal(toggle.checked,true,'A save in progress keeps the user choice');

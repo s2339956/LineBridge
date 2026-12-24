@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {fail} from './errors.mjs';
 import {indexMessage} from './search.mjs';
-import {MONITOR_STALE_AFTER_MS,refreshIntervalSeconds} from './monitor-policy.mjs';
+import {MONITOR_STALE_AFTER_MS,refreshIntervalSeconds,retentionDays} from './monitor-policy.mjs';
 
 export function capture(store,vault,account,chat,message){
   if(!message||typeof message.id!=='string'||!message.id||message.id.length>150||JSON.stringify(message).length>100000)fail(502,'invalid_message','Invalid incoming message.');
@@ -30,7 +30,7 @@ export function inboxMessages(store,vault,account,chat,limit){
   return store.db.prepare('SELECT event_id,cipher FROM messages WHERE account_id=? AND chat_id=? ORDER BY seq DESC LIMIT ?').all(account,chat,limit).reverse().map(row=>enrich(vault.unseal(row.cipher,`message:${row.event_id}`),kind,names));
 }
 export function monitorStatus(store,account,streams={},connectionStatus='connected',chatIds){
-  const enabled=store.setting(`monitor:${account}`,false),now=Date.now(),intervalSeconds=refreshIntervalSeconds(store),staleAfterMs=intervalSeconds*1000+MONITOR_STALE_AFTER_MS;
+  const enabled=store.setting(`monitor:${account}`,false),retention=retentionDays(store,account)||null,now=Date.now(),intervalSeconds=refreshIntervalSeconds(store),staleAfterMs=intervalSeconds*1000+MONITOR_STALE_AFTER_MS;
   const demo=store.account(account)?.kind==='demo',chats=store.chats(account).filter(c=>c.enabled&&(!chatIds||chatIds.includes(c.id)));
   // Include every designated stream, even before its first event, so one active
   // room cannot hide another room that never started or stopped responding.
@@ -53,5 +53,5 @@ export function monitorStatus(store,account,streams={},connectionStatus='connect
   const last=store.db.prepare('SELECT (SELECT at FROM messages WHERE seq=(SELECT MAX(seq) FROM messages WHERE account_id=? AND chat_id=?)) AS at');
   const rooms=chats.map(c=>({chatId:c.id,lastCapturedAt:last.get(account,c.id).at??null}));
   const unreadable=chatIds?chatIds.reduce((n,c)=>n+store.setting(`unreadable:${account}:${c}`,0),0):store.db.prepare("SELECT value FROM settings WHERE key LIKE ?").all(`unreadable:${account}:%`).reduce((n,r)=>n+JSON.parse(r.value),0);
-  return {enabled,status:!enabled?'off':connectionStatus!=='connected'?'disconnected':values.some(v=>v.health==='retrying')?'retrying':values.some(v=>['running','polling'].includes(v.status))?'running':'waiting',health,coverageSince:enabled?store.setting(`monitorSince:${account}`,null)||null:null,checkedAt:new Date(now).toISOString(),intervalSeconds,staleAfterMs,streams,rooms,...counts,unreadableMessages:unreadable,retention:null,retentionPolicy:'until_account_removed',searchable:true};
+  return {enabled,status:!enabled?'off':connectionStatus!=='connected'?'disconnected':values.some(v=>v.health==='retrying')?'retrying':values.some(v=>['running','polling'].includes(v.status))?'running':'waiting',health,coverageSince:enabled?store.setting(`monitorSince:${account}`,null)||null:null,checkedAt:new Date(now).toISOString(),intervalSeconds,staleAfterMs,streams,rooms,...counts,unreadableMessages:unreadable,retention,retentionPolicy:retention?'days_since_archived':'until_account_removed',searchable:true};
 }

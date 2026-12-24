@@ -108,7 +108,10 @@ Limits and gaps:
   `media_unavailable`; network errors remain sanitized upstream errors.
 - No server media cache/disk files, arbitrary URL proxy, automatic retry or
   pagination. Bytes live for the request; descriptors use existing encrypted
-  archive retention (until account removal).
+  archive retention (until the user
+  [deletes that chat's archive](SEARCH.md#deleting-one-chats-archive), its
+  [retention limit](SEARCH.md#archive-retention-limit) expires or the account is
+  removed).
 
 Example `flex.json`:
 
@@ -255,7 +258,7 @@ linebridge search --profile work --query-file query.txt --mode phrase --account 
 
 Reading OpenChat history from LINE is an account setting that is **off by default**: 「讀取 OpenChat 歷史訊息」 on the dashboard's account page, reported as `openchatHistory` by `accounts`. While it is off, OpenChat `read` returns captured messages only, and `refresh` or `read --cursor` fails with `openchat_history_off` (exit 6) without contacting LINE. While it is on, `read` returns the latest messages and its `cursor` pages to older ones. Reading history does not archive it or make it searchable. Only the user can change this setting.
 
-For events, persist the returned nonnegative safe-integer `cursor`, then pass it as `--after`. To start near the newest events instead of the oldest, set the first `--after` to `accounts[].monitor.lastSequence` minus the number wanted (minimum 0). Sequence numbers are shared across accounts, so that window can hold fewer events; `--after 0` pages from the oldest archived event. Add `--chat CHAT_ID` to return one permitted chat only; a chat outside the token's scope is an error, not an empty page. Keep a separate cursor for each filter: a cursor from one chat has already passed other chats' events. The CLI re-applies the filter, so an older gateway that ignores it cannot return other chats; there, a page can be empty while `cursor` still advances, and a chat outside the scope also gives empty pages. The CLI does not start a watch/background poll. For search, while `hasMore` is true, pass `nextBefore` as `--before` with the same query/filters, **even after a page with zero matches**. The client does not auto-page. Search covers saved messages in currently permitted, designated chats, with no LINE read receipt.
+For events, persist the returned nonnegative safe-integer `cursor`, then pass it as `--after`. To start near the newest events instead of the oldest, set the first `--after` to `accounts[].monitor.lastSequence` minus the number wanted (minimum 0). Sequence numbers are shared across accounts, so that window can hold fewer events; `--after 0` pages from the oldest archived event. `retention` in `events` and in `accounts[].monitor` is the number of days messages are kept after being archived, or `null` for no limit; only the dashboard can change it, and expired events are no longer returned (see [retention limit](SEARCH.md#archive-retention-limit)). Add `--chat CHAT_ID` to return one permitted chat only; a chat outside the token's scope is an error, not an empty page. Keep a separate cursor for each filter: a cursor from one chat has already passed other chats' events. The CLI re-applies the filter, so an older gateway that ignores it cannot return other chats; there, a page can be empty while `cursor` still advances, and a chat outside the scope also gives empty pages. The CLI does not start a watch/background poll. For search, while `hasMore` is true, pass `nextBefore` as `--before` with the same query/filters, **even after a page with zero matches**. The client does not auto-page. Search covers saved messages in currently permitted, designated chats, with no LINE read receipt.
 
 Search accepts exactly one of `--query`, `--query-file UTF8_FILE` or `--query-stdin`. Queries need 1-200 characters with the gateway's `all`/`phrase` semantics. See [archive search](SEARCH.md).
 
