@@ -74,7 +74,7 @@ export function createApps({hub,tunnels,root,adminPort=3210,gatewayPort=3211,clo
   admin.get('/admin/state',asyncRoute(async(req,res)=>{
     const startedAt=Date.now();
     try{
-      const state={version:VERSION,backend:'node',locale:'zh-TW',instance,cli:{node:process.execPath,script:join(root,'bin/linebridge.mjs'),platform:process.platform},accounts:await Promise.all(hub.accounts(adminActor).map(async a=>({...a,localSetup:await localSetup.status(a.id),localAccess:hub.localAccess(a.id),discovery:hub.store.setting(`discovery:${a.id}`,null)}))),tokens:hub.tokens(),tunnel:await tunnels.status(),cloudflare:cloudflare.status(),
+      const state={version:VERSION,backend:'node',locale:'zh-TW',instance,cli:{node:process.execPath,script:join(root,'bin/linebridge.mjs'),platform:process.platform},accounts:await Promise.all(hub.accounts(adminActor).map(async a=>({...a,localSetup:await localSetup.status(a.id),localAccess:hub.localAccess(a.id),maskCodes:hub.maskCodes(a.id),discovery:hub.store.setting(`discovery:${a.id}`,null)}))),tokens:hub.tokens(),tunnel:await tunnels.status(),cloudflare:cloudflare.status(),
         chatCounts:Object.fromEntries(hub.store.accounts().map(a=>[a.id,hub.store.chats(a.id).length])),
         gateway:{port:gatewayPort,mcp:'/mcp',api:'/api/v1',authentication:authentication(),requireToken,enabled:hub.store.setting('aiEnabled',true)},refresh:hub.refreshSettings(),vault:hub.vault.protection};
       hub.debug.refresh(startedAt,state);
@@ -101,6 +101,7 @@ export function createApps({hub,tunnels,root,adminPort=3210,gatewayPort=3211,clo
   admin.post('/admin/accounts/:id/monitor/gap/acknowledge',(req,res)=>res.json(hub.acknowledgeTalkGap(req.params.id,req.body.gapAt)));
   admin.put('/admin/accounts/:id/openchat-history',(req,res)=>res.json(hub.setOpenchatHistory(req.params.id,req.body)));
   admin.put('/admin/accounts/:id/local-access',(req,res)=>res.json(hub.setLocalAccess(req.params.id,req.body)));
+  admin.put('/admin/accounts/:id/mask-codes',(req,res)=>res.json(hub.setMaskCodes(req.params.id,req.body)));
   admin.get('/admin/accounts/:id/events',(req,res)=>res.json(hub.events(adminActor,req.params.id,Number(req.query.after??0),Number(req.query.limit??100),chatFilter(req.query))));
   admin.post('/admin/messages/search',(req,res)=>res.json(hub.search(adminActor,req.body)));
   admin.get('/admin/accounts/:id/chats',(req,res)=>res.json(hub.chats(adminActor,req.params.id)));

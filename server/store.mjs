@@ -38,7 +38,7 @@ export class Store {
   connect(id, value) { this.db.prepare('UPDATE accounts SET connected=? WHERE id=?').run(value ? 1 : 0,id); }
   // The deletion is already committed when the WAL is truncated, so a busy or failed
   // checkpoint returns false (old ciphertext may remain on disk) instead of throwing.
-  removeAccount(id) { this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`unreadable:${id}:%`);try{return this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy===0;}catch{return false;} }
+  removeAccount(id) { this.db.prepare('DELETE FROM settings WHERE key=?').run(`maskCodes:${id}`);this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`unreadable:${id}:%`);try{return this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy===0;}catch{return false;} }
   secret(id,key) { return this.db.prepare('SELECT value FROM secrets WHERE account_id=? AND key=?').get(id,key)?.value; }
   secrets(id) { return this.db.prepare('SELECT key,value FROM secrets WHERE account_id=?').all(id); }
   putSecret(id,key,value) { this.db.prepare('INSERT INTO secrets VALUES(?,?,?) ON CONFLICT(account_id,key) DO UPDATE SET value=excluded.value').run(id,key,value); }
