@@ -15,20 +15,20 @@ test('monitor cancellation scopes SDK fetches and preserves request deadlines an
   deadline.abort(new DOMException('synthetic deadline','TimeoutError'));assert.equal(requests[2].signal.reason.name,'TimeoutError');assert.equal(requests[1].signal.aborted,false);
   driver.stop();assert.equal(requests[1].signal.aborted,true);
 });
-test('LINE RPCs use a private HTTP/1.1 pool, so a held long-poll cannot stall other calls',async t=>{
+test('LINE RPCs use a private HTTP/1.1 pool, so a held long-poll cannot stall other calls',{timeout:10000},async t=>{
   // Node 26's shared fetch would multiplex these onto one HTTP/2 connection.
   // The driver uses a private EnvHttpProxyAgent: HTTP/1.1-only sockets that
   // also honor the egress proxy variables when direct egress is blocked.
   t.mock.method(globalThis,'fetch',async()=>assert.fail('LINE RPCs must not use the shared global fetch'));
-  const held=[],sockets=new Set(),server=createServer((req,res)=>{
+  const held=Promise.withResolvers(),sockets=new Set(),server=createServer((req,res)=>{
     sockets.add(req.socket.remotePort);let body='';req.on('data',chunk=>body+=chunk);
-    req.on('end',()=>{if(req.url==='/long')held.push(res);else res.end(JSON.stringify({version:req.httpVersion,body,application:req.headers['x-line-application']}));});
+    req.on('end',()=>{if(req.url==='/long')held.resolve();else res.end(JSON.stringify({version:req.httpVersion,body,application:req.headers['x-line-application']}));});
   });
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});t.after(()=>{server.closeAllConnections();server.close();});
   const base=`http://127.0.0.1:${server.address().port}`,driver=new LineDriver({device:'IOSIPAD'},{},{fault:()=>{}});t.after(()=>driver.stop());
   assert.ok(driver.dispatcher instanceof EnvHttpProxyAgent);
   const long=driver.client.fetch(new Request(`${base}/long`,{method:'POST',body:'long-poll'}));
-  while(!held.length)await new Promise(resolve=>setTimeout(resolve,5));
+  await Promise.race([held.promise,long.then(()=>assert.fail('Long poll ended before the second request'))]);
   const short=await driver.client.fetch(new Request(`${base}/short`,{method:'POST',body:'thrift',headers:{'x-line-application':'synthetic'}}));
   assert.deepEqual(await short.json(),{version:'1.1',body:'thrift',application:'synthetic'});assert.equal(sockets.size,2);
   driver.stop();await assert.rejects(long,{name:'AbortError'});

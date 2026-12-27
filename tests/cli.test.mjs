@@ -5,8 +5,7 @@ import {mkdtemp, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
-import {spawn} from 'node:child_process';
-import {readFile} from 'node:fs/promises';
+import {execFileSync,spawn} from 'node:child_process';
 import {runCli, boundedText, HELP} from '../client/cli.mjs';
 import {gatewayRequest} from '../client/request.mjs';
 import {CredentialStore} from '../client/credentials.mjs';
@@ -205,9 +204,23 @@ test('send-flex names the first failing payload path, never its values, before a
   }
   assert.match((await cli(['send-flex','--account','a','--chat','c','--key','flex-key-001','--stdin'],{input:'{',fetchImpl:()=>assert.fail()})).json.message,/does not parse/);
 });
-test('the data client loads the Flex schema (zod) only for send-flex and names Linux support',async()=>{
-  assert.doesNotMatch(await readFile(new URL('../client/cli.mjs',import.meta.url),'utf8'),/^import[^\n]*server\/flex\.mjs/m);
+test('only Flex sends and Flex receipt lookups load the schema, and help names Linux',()=>{
   assert.match(HELP,/Windows\/macOS\/Linux/);
+  // 新程序排除其他案例已載入的模組，實際追蹤動態載入，避免只比對 import 的排版。
+  for(const command of ['send-flex','receipt']){
+    const probe=`
+      import {registerHooks} from 'node:module';
+      import assert from 'node:assert/strict';
+      const schema=import.meta.resolve('./server/flex.mjs');let loaded=false;
+      registerHooks({load(url,ctx,next){if(url===schema)loaded=true;return next(url,ctx);}});
+      const {runCli}=await import('./client/cli.mjs');
+      const output={write(){}},ctx={env:{LINE_BRIDGE_TOKEN:'synthetic'},stdout:output,stderr:output,fetchImpl:async()=>Response.json({state:'unknown'})};
+      const args=['--account','a','--chat','c','--key','receipt-key'];
+      assert.equal(await runCli(['receipt',...args,'--text','synthetic'],ctx),0);assert.equal(loaded,false);
+      assert.equal(await runCli(['${command}',...args,'--payload','{}'],ctx),2);assert.equal(loaded,true);
+    `;
+    execFileSync(process.execPath,['--input-type=module','-e',probe],{windowsHide:true,timeout:10000});
+  }
 });
 test('executable usage failures return JSON and stderr without a stack trace',async()=>{
   const result=await new Promise((resolve,reject)=>{

@@ -31,11 +31,11 @@ function fixture(t,{ids=['a','b','c'],saved,feed,room,capture,write,resolveNames
 test('one account poll covers many quiet rooms; startup and periodic recovery are bounded',async t=>{
   const f=fixture(t,{ids:['a','b','c','d','e']});await flush();
   assert.equal(f.feeds.length,1);assert.equal(f.hydrates.length,5);assert.equal(f.durable.get(SQUARE_ACCOUNT_KEY).syncToken,'feed-1');
-  assert.ok([...f.monitor.pollStates.values()].every(s=>s.ready&&s.lastSuccessAt));
+  assert.equal(f.monitor.pollStates.size,5);assert.ok([...f.monitor.pollStates.values()].every(s=>s.ready&&s.lastSuccessAt));
   for(let i=0;i<4;i++)await tick(t,1000);
   assert.equal(f.feeds.length,5);assert.equal(f.hydrates.length,5,'quiet rooms do not each poll at the feed interval');
   await tick(t,SQUARE_RECONCILE_MS);assert.equal(f.hydrates.length,10,'scoped reconciliation catches missed/coalesced notifications');
-  f.monitor.update([]);await tick(t,1000);assert.equal(f.feeds.length,6);assert.ok([...f.monitor.pollStates.values()].every(s=>s.status==='stopped'));
+  f.monitor.update([]);await tick(t,1000);assert.equal(f.feeds.length,6);assert.equal(f.monitor.pollStates.size,5);assert.ok([...f.monitor.pollStates.values()].every(s=>s.status==='stopped'));
 });
 
 test('full or incomplete notifications hydrate only scoped rooms and preserve per-room ordering/dedupe',async t=>{
@@ -67,12 +67,13 @@ test('fresh baseline and restart discard historical messages until the durable e
 });
 
 test('failed capture replays only that room cursor; partial captures dedupe while the feed advances',async t=>{
-  const archived=new Set();let fail=true;
-  const f=fixture(t,{ids:['a'],feed:(_o,n)=>({events:[notice('a')],syncToken:`feed-${n}`}),room:options=>({events:options.syncToken==='a-old'?[message('a','one'),message('a','two')]:[],syncToken:options.syncToken==='a-old'?'messages':'empty'}),capture:(_id,m)=>{if(m.id==='two'&&fail){fail=false;throw new Error('SYNTHETIC_PRIVATE_BODY');}archived.add(m.id);}});
+  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic'),account=store.addAccount('Synthetic capture','line','IOSIPAD'),attempted=[];store.putChat(account.id,{...chat('a'),name:'a'});store.designate(account.id,'a',true);store.setSetting(`monitor:${account.id}`,true);t.after(()=>store.close());let fail=true;
+  const f=fixture(t,{ids:['a'],feed:(_o,n)=>({events:[notice('a')],syncToken:`feed-${n}`}),room:options=>({events:options.syncToken==='a-old'?[message('a','one'),message('a','two')]:[],syncToken:options.syncToken==='a-old'?'messages':'empty'}),capture:(id,m)=>{attempted.push(m.id);if(m.id==='two'&&fail){fail=false;throw new Error('SYNTHETIC_PRIVATE_BODY');}return archiveCapture(store,vault,account.id,id,m);}});
   await flush();assert.equal(f.durable.get(SQUARE_ACCOUNT_KEY).syncToken,'feed-1','a room failure does not hold the account feed');assert.equal(f.durable.get('monitor.square:a').syncToken,'a-old');
   assert.equal(f.monitor.pollStates.get('a').status,'retrying');assert.equal(f.monitor.pollStates.get('a').lastFailure.kind,'capture');assert.equal(f.monitor.pollStates.get('a').lastSuccessAt,null);
+  assert.deepEqual(attempted.slice(0,2),['one','two']);assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n,1,'第一輪只應落盤成功的訊息');
   await tick(t,2000);await tick(t,250);
-  assert.deepEqual([...archived],['one','two']);assert.deepEqual(f.hydrates.slice(0,2).map(o=>o.syncToken),['a-old','a-old']);assert.equal(f.durable.get(SQUARE_ACCOUNT_KEY).syncToken,'feed-2');assert.equal(f.monitor.pollStates.get('a').error,undefined);assert.ok(!JSON.stringify(f.states).includes('SYNTHETIC_PRIVATE_BODY'));
+  assert.deepEqual(attempted,['one','two','one','two']);assert.deepEqual(store.db.prepare('SELECT message_id FROM messages ORDER BY seq').all().map(row=>row.message_id),['one','two']);assert.deepEqual(f.hydrates.slice(0,2).map(o=>o.syncToken),['a-old','a-old']);assert.equal(f.durable.get(SQUARE_ACCOUNT_KEY).syncToken,'feed-2');assert.equal(f.monitor.pollStates.get('a').error,undefined);assert.ok(!JSON.stringify(f.states).includes('SYNTHETIC_PRIVATE_BODY'));
 });
 
 test('room and account checkpoint failures retain retry evidence and recover from durable cursors',async t=>{
@@ -168,6 +169,7 @@ test('encrypted durable replay after interrupted account ACK deduplicates archiv
   const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic'),account=store.addAccount('Synthetic recovery','line','IOSIPAD');
   t.after(()=>store.close());for(const id of ['a','excluded'])store.putChat(account.id,{...chat(id),name:id});store.designate(account.id,'a',true);store.setSetting(`monitor:${account.id}`,true);
   const storage=new VaultStorage(store,vault,account.id);await storage.set('monitor.square:a',{syncToken:'old',ready:true});await storage.set(SQUARE_ACCOUNT_KEY,{syncToken:'old-feed'});
+  assert.notEqual(store.secret(account.id,'monitor.square:a'),JSON.stringify({syncToken:'old',ready:true}),'checkpoint 必須透過 VaultStorage 加密保存');
   const original=storage.set.bind(storage),ack=deferred();let interrupt=true;t.after(()=>ack.reject(Error('interrupted checkpoint')));
   storage.set=async(key,value)=>{if(key===SQUARE_ACCOUNT_KEY&&interrupt)return ack.promise;return original(key,value);};
   const requests=[],driver={storage,client:{square:{fetchMyEvents:async options=>{requests.push(options.syncToken);return {events:[notice('a'),notice('excluded')],syncToken:'next-feed'};},fetchSquareChatEvents:async options=>{assert.equal(options.squareChatMid,'a');return options.syncToken==='old'?{events:[message('a','one')],syncToken:'captured'}:{events:[],syncToken:'tail'};}}}};

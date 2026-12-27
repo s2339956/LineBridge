@@ -10,8 +10,10 @@ import {removeClientFixture} from './client-test-utils.mjs';
 
 test('macOS metadata boundary rejects ACLs, xattrs, flags and unavailable/malformed inspection',async()=>{
   for(const [listing,flags,code] of [['-rw-------+ 1 user group 1 date config\n','0',0],['-rw-------@ 1 user group 1 date config\n','0',0],['-rw------- 1 user group 1 date config\n','2',0],['unexpected-synthetic-private-output','0',0],['-rw------- 1 user group 1 date config\n','0',1]]){
-    const ops=codexFileOps({platform:'darwin',run:async(file,args,options)=>{assert.equal(options.env.LC_ALL,'C');return {code,stdout:file==='/bin/ls' ? listing : flags};}});
+    const locales=[];
+    const ops=codexFileOps({platform:'darwin',run:async(file,args,options)=>{locales.push(options.env.LC_ALL);return {code,stdout:file==='/bin/ls' ? listing : flags};}});
     await assert.rejects(ops.inspect('/synthetic/config.toml'),e=>e.code==='codex_metadata_unsupported'&&!e.message.includes('private-output'));
+    assert.ok(locales.length>0&&locales.every(locale=>locale==='C'));
   }
   const calls=[],ops=codexFileOps({platform:'darwin',run:async(file,args)=>{calls.push({file,args});return {code:0,stdout:file==='/bin/ls' ? '-rw------- 1 user group 1 date config\n' : '0\n'};}});
   const metadata=await ops.inspect('/synthetic/config.toml');assert.equal(metadata.kind,'darwin');
@@ -79,10 +81,10 @@ test('new protection after preview fails closed before replacement and leaves no
 });
 test('first install refuses unavailable or unsupported candidate protection before writing or publishing',async t=>{
   for(const [platform,behavior] of [['win32','unavailable'],['win32','refused'],['darwin','unavailable'],['darwin','custom-acl']]){
-    let calls=0;
+    let calls=0;const candidates=[];
     const ops=codexFileOps({platform,run:async(command,args,{input})=>{
       calls++;const candidate=platform==='win32' ? JSON.parse(Buffer.from(input,'base64').toString('utf8')).file : args.at(-1);
-      assert.equal(await readFile(candidate,'utf8'),'');
+      candidates.push(await readFile(candidate,'utf8'));
       if(behavior==='unavailable')throw new Error('synthetic-private-helper-error');
       if(behavior==='refused')return {code:2,stdout:'synthetic-private-helper-error'};
       return {code:0,stdout:command==='/bin/ls' ? '-rw-------+ 1 user group 0 date candidate\n' : '0\n'};
@@ -90,6 +92,7 @@ test('first install refuses unavailable or unsupported candidate protection befo
     const f=await fixture(t,ops,{existing:false}),preview=await f.cli(['preview',...f.args]);assert.equal(preview.code,0);assert.equal(calls,0);
     const result=await f.cli(['install',...f.args,'--consent',preview.json.consent]);
     assert.equal(result.json.error,'codex_metadata_unsupported');assert.ok(calls>0);assert.ok(!result.stdout.includes('synthetic-private-helper-error'));
+    assert.ok(candidates.length>0);assert.ok(candidates.every(text=>text===''));
     await assert.rejects(readFile(f.file),{code:'ENOENT'});assert.deepEqual(await readdir(join(f.directory,'.codex')),[]);
     assert.equal((await f.cli(['verify','--scope','project','--project',f.directory])).json.error,'codex_not_installed');
   }

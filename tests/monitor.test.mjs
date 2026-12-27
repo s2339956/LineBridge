@@ -8,7 +8,7 @@ test('talk routing handles incoming direct chats and group/outgoing messages',()
   assert.equal(talkChatId({from:'friend',to:'group'},'self'),'group');
   assert.equal(talkChatId({from:'self',to:'friend'},'self'),'friend');
 });
-test('OpenChat baseline is discarded before new events are captured with an encrypted checkpoint',async()=>{
+test('OpenChat baseline is discarded before new events are captured with a durable checkpoint',async()=>{
   const saved=[],captured=[],resolved=[];let monitor,index=0,finish;const done=new Promise(resolve=>{finish=resolve;});
   const envelope=(id,text)=>({payload:{receiveMessage:{squareMessage:{message:{id,from:'person',text}}}}});
   const driver={storage:{get:async()=>undefined,set:async(key,value)=>{saved.push(value);if(value.syncToken==='live'){monitor.stop();finish();}}},client:{square:{fetchSquareChatEvents:async request=>{assert.equal(request.direction,'FORWARD');const pages=[{events:[envelope('old','history')],syncToken:'baseline'},{events:[],syncToken:'ready'},{events:[envelope('new','incoming')],syncToken:'live'}];return pages[index++];}}}};

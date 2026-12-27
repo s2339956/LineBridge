@@ -99,12 +99,13 @@ test('debug details allow only operational fields and debug writes cannot break 
   assert.doesNotThrow(()=>hub.debug.record('refresh','ok',{durationMs:1}));store.audit=audit;
 });
 
-test('high-frequency debug records retain only the newest 2000 entries, including tied timestamps',()=>{
+test('high-frequency debug records retain only the newest 2000 entries, including tied timestamps',t=>{
   const store=new Store(':memory:'),debug=new DebugLogging(store);
   try{
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-05T00:00:00Z')});
     debug.configure({enabled:true});
     for(let i=0;i<2005;i++)debug.record('refresh','ok',{messages:i});
-    const rows=store.audits(3000).filter(row=>row.action==='debug.refresh');assert.equal(rows.length,2000);assert.equal(rows[0].details.messages,2004);assert.equal(rows.at(-1).details.messages,5);
+    const rows=store.audits(3000).filter(row=>row.action==='debug.refresh');assert.equal(rows.length,2000);assert.ok(rows.every(row=>row.at==='2026-10-05T00:00:00.000Z'));assert.equal(rows[0].details.messages,2004);assert.equal(rows.at(-1).details.messages,5);
     assert.ok(store.audits(3000).some(row=>row.action==='debug.toggle'),'The admin toggle stays in the security trail');
   }finally{store.close();}
 });

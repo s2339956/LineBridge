@@ -26,7 +26,7 @@ test('a received Flex card exposes its alt text and display text in order, never
 test('both LINE key spellings, carousels, numeric types and alt-text-only RICH cards are read',()=>{
   const carousel={type:'carousel',contents:[bubble,{type:'bubble',body:{type:'box',layout:'vertical',contents:[{type:'text',text:'Second page'}]}}]};
   const flex=normalizeMessage({id:'flex-2',contentType:22,contentMetadata:{ALTTEXT:'Card payment notice',FLEXCONTAINER:JSON.stringify(carousel)}});
-  assert.equal(flex.card.kind,'flex');assert.equal(flex.text.split('\n')[0],'Card payment notice','A first line equal to the alt text is not repeated');
+  assert.equal(flex.card.kind,'flex');assert.equal(flex.text.split('\n')[0],'Card payment notice');assert.equal(flex.text.split('\n').filter(s=>s==='Card payment notice').length,1);
   assert.ok(flex.text.endsWith('Second page'));
   const rich=normalizeMessage({id:'rich-1',contentType:'RICH',contentMetadata:{ALT_TEXT:'Statement ready',DOWNLOAD_URL:'https://obs.invalid/private'}});
   assert.equal(rich.text,'Statement ready');assert.deepEqual(rich.card,{kind:'rich',altText:'Statement ready',textSource:'alt_text'});
@@ -50,13 +50,15 @@ test('a card with no readable text says so instead of looking like an empty mess
 test('card extraction is bounded and never replaces text LINE already sent',()=>{
   let deep={type:'text',text:'too deep'};for(let n=0;n<100;n++)deep={type:'box',contents:[deep]};
   const wide={type:'box',contents:Array.from({length:1000},(_,n)=>({type:'text',text:`line ${n} ${'x'.repeat(30)}`}))};
-  const many={type:'box',contents:Array.from({length:3000},(_,n)=>({type:'text',text:String(n)}))};
-  assert.ok(normalizeMessage({contentType:'FLEX',contentMetadata:{FLEX_JSON:JSON.stringify(many)}}).text.split('\n').length<2000,'Node visits are capped');
+  // 空節點不耗用文字額度。外層 box 和 contents 陣列各算一個節點。
+  const many={type:'box',contents:[...Array(1997).fill({}),{type:'text',text:'last allowed'},{type:'text',text:'past limit'}]};
+  assert.equal(normalizeMessage({contentType:'FLEX',contentMetadata:{FLEX_JSON:JSON.stringify(many)}}).text,'last allowed');
   assert.equal(normalizeMessage({contentType:'FLEX',contentMetadata:{FLEX_JSON:JSON.stringify(deep)}}).text,'');
   const big=normalizeMessage({contentType:'FLEX',contentMetadata:{ALT_TEXT:'a'.repeat(9000),FLEX_JSON:JSON.stringify(wide)}});
   assert.equal(big.card.altText.length,2000);assert.equal(big.text.length,5000);assert.equal(big.card.truncated,true);
-  const oversized=normalizeMessage({contentType:'FLEX',contentMetadata:{ALT_TEXT:'Alt',FLEX_JSON:'x'.repeat(100001)}});
-  assert.equal(oversized.text,'Alt');
+  const json=JSON.stringify({type:'text',text:'valid'}).padEnd(100000);
+  const read=source=>normalizeMessage({contentType:'FLEX',contentMetadata:{ALT_TEXT:'Alt',FLEX_JSON:source}}).text;
+  assert.equal(read(json),'Alt\nvalid');assert.equal(read(json+' '),'Alt');
   const sent=normalizeMessage({contentType:'FLEX',text:'Text from LINE',contentMetadata:{ALT_TEXT:'Alt',FLEX_JSON:JSON.stringify(bubble)}});
   assert.equal(sent.text,'Text from LINE');assert.deepEqual(sent.card,{kind:'flex',altText:'Alt',textSource:'message'});
   assert.equal(normalizeMessage({contentType:'NONE',text:'plain'}).card,undefined);

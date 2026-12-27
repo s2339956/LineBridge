@@ -61,6 +61,12 @@ test('media binds account/chat/archive, checks read scope before download and re
 });
 test('Flex rejects malformed JSON, unknown metadata, excessive size and unsafe actions',()=>{
   assert.deepEqual(validateFlex(payload()),payload());
+  // 保持每個節點合法，且包含多位元組字元，只有序列化後大小跨過邊界。
+  const big=payload(),nodes=big.contents.body.contents;
+  nodes.push(...Array.from({length:14},()=>({type:'text',text:'中'.repeat(660)})),{type:'text',text:''});
+  nodes.at(-1).text='x'.repeat(30000-Buffer.byteLength(JSON.stringify(big)));
+  assert.equal(Buffer.byteLength(JSON.stringify(big)),30000);assert.deepEqual(validateFlex(big),big);
+  nodes.at(-1).text+='x';assert.throws(()=>validateFlex(big),{code:'invalid_flex',message:/exceeds 30 KB/});
   for(const value of [{...payload(),acknowledgeTransportSecurity:false},{...payload(),extra:'x'},{...payload(),altText:' '},{...payload(),contents:{type:'bubble',body:{type:'box',layout:'vertical',contents:[{type:'button',action:{type:'uri',label:'X',uri:'javascript:alert(1)'}}]}}}])assert.throws(()=>validateFlex(value),{code:'invalid_flex'});
 });
 test('Flex uses send scope and existing idempotency/unknown-delivery state, blocks OpenChat before network',async t=>{

@@ -6,6 +6,7 @@ import {mkdtemp,writeFile,rm,realpath} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createServer} from 'node:net';
+import {createServer as createHttpServer} from 'node:http';
 import {removeClientFixture} from './client-test-utils.mjs';
 const exec=promisify(execFile),cli=resolve('bin/linebridge.mjs'),tray=resolve('server/tray.mjs');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -39,8 +40,13 @@ test('tray starts authenticated service, opens verified custom port, avoids dupl
 test('tray refuses an unrelated listener with stale metadata',async t=>{
   const {data,start}=await fixture(t),p=await ports();
   await writeFile(join(data,'service.json'),JSON.stringify({runtime:'node',pid:process.pid,adminPort:p.admin,gatewayPort:p.gateway,instance:'unverified',dataDir:data}));
-  const item=start(p);assert.equal(await item.closed,1);assert.match(item.output,/cannot be verified/);assert.doesNotMatch(item.output,/ready\t|open\t/);
-  await rm(join(data,'service.json'));
+  const unavailable=start(p);assert.equal(await unavailable.closed,1);assert.match(unavailable.output,/cannot be verified/);
+  const requests=[],other=createHttpServer((req,res)=>{requests.push(req.method);res.writeHead(200,{'Set-Cookie':'lb_admin=other'});res.end('{"instance":"other"}');});
+  await new Promise((ok,fail)=>{other.once('error',fail);other.listen(p.admin,'127.0.0.1',ok);});
+  try{
+    const item=start(p);assert.equal(await item.closed,1);assert.match(item.output,/service instance has changed/);assert.doesNotMatch(item.output,/ready\t|open\t/);
+    assert.ok(other.listening);assert.deepEqual(requests,['GET','GET']);
+  }finally{other.closeAllConnections();other.close();await rm(join(data,'service.json'));}
 });
 test('tray recovers stale service metadata after a crashed process exits',async t=>{
   const {data,start}=await fixture(t),p=await ports();

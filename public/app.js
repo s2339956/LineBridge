@@ -188,7 +188,15 @@ function renderDiscoveryNotice(account){
   el.hidden=!d||(!failed.length&&!d.warnings.length);
   if(!el.hidden)el.textContent=failed.length?failed.map(k=>`${k==='openchat'?'OpenChat':k==='direct'?'一對一':'群組'}${s[k].status==='partial'?'只探索到部分':`探索失敗（${s[k].errorCode}）`}`).join(' · '):d.warnings.join(' ');
 }
-async function loadChats(){const id=selectedAccount;const result=await api(`/accounts/${id}/chats`);if(id!==selectedAccount)return;chats=result;observedDiscoveries.set(id,state?.accounts.find(a=>a.id===id)?.discovery?.at);if(selectedChat&&!chats.some(c=>c.id===selectedChat))selectedChat=null;renderAccountPane();if(selectedChat)await readMessages();}
+async function loadChats(){
+  const id=selectedAccount,result=await api(`/accounts/${id}/chats`);if(id!==selectedAccount)return;
+  chats=result;observedDiscoveries.set(id,state?.accounts.find(a=>a.id===id)?.discovery?.at);
+  if(selectedChat&&!chats.some(c=>c.id===selectedChat))selectedChat=null;
+  // 整頁重新整理會重建帳號面板，只有原帳號和原聊天室能沿用目前的編輯區。
+  const reader=selectedChat&&readerChat===`${id}\n${selectedChat}`?$('#reader'):null;
+  renderAccountPane();if(reader)$('#reader').replaceWith(reader);
+  if(selectedChat)await readMessages();
+}
 function renderAccountPane(){
   chatListRefreshPending=false;
   const a=state?.accounts.find(a=>a.id===selectedAccount);if(!a){$('#chat-pane').innerHTML=`<div class="empty"><span class="empty-icon">${icon('chats')}</span><h3>${state?.accounts.length?'選擇帳號':'連接第一個帳號'}</h3><p>${state?.accounts.length?'從左側選擇帳號以查看聊天室。':'掃描 QR Code 連接 LINE，或先用沙盒體驗。'}</p>${state?.accounts.length?'':`<div class="btn-row"><button class="btn primary" data-act="add-account">${icon('plus')}新增帳號</button><button class="btn" data-act="try-demo">${icon('flask')}試用沙盒</button></div>`}</div>`;return;}

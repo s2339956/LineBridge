@@ -58,17 +58,26 @@ test('a contradictory successful send acknowledgment stays delivery_unknown with
     await assert.rejects(gateway.callTool({name:'line_send_message',arguments:{}}),{code:'delivery_unknown'});assert.equal(count,1);gateway.close();
   }
 });
-test('real HTTP refuses even same-origin redirects and bounds stalled/oversized responses',async t=>{
+test('real HTTP refuses redirects, invalid JSON, stalled bodies and only responses above 4 MiB',async t=>{
   let redirected=0;
   const server=createServer((req,res)=>{
-    if(req.url==='/target'){redirected++;res.end('{}');}
-    else if(server.mode==='redirect'){res.writeHead(307,{Location:'/target'});res.end();}
-    else if(server.mode==='oversized'){res.writeHead(200,{'Content-Type':'application/json'});res.end('x'.repeat(4*1024*1024+1));}
-    else {res.writeHead(200,{'Content-Type':'application/json'});res.write('{');}
-  });await new Promise(ok=>server.listen(0,'127.0.0.1',ok));t.after(()=>{server.closeAllConnections();server.close();});
-  for(const mode of ['redirect','oversized','stalled']){
-    server.mode=mode;const gateway=new McpGateway({...options,url:`http://127.0.0.1:${server.address().port}`,timeoutMs:100});
-    await assert.rejects(gateway.rpc('tools/list',{}),{code:'mcp_unavailable'});gateway.close();
+    if(req.url==='/target'){redirected++;res.end('{}');return;}
+    if(server.mode==='redirect'){res.writeHead(307,{Location:'/target'});res.end();return;}
+    res.writeHead(200,{'Content-Type':'application/json'});
+    if(server.mode==='stalled'){res.write('{');return;}
+    if(server.mode==='invalid'){res.end('{');return;}
+    // 兩份都是有效的 JSON-RPC，唯一差異是最後一個空白是否超過上限。
+    res.end(JSON.stringify({jsonrpc:'2.0',id:1,result:{tools:[]}}).padEnd(4*1024*1024+Number(server.mode==='oversized')));
+  });
+  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});
+  t.after(()=>{server.closeAllConnections();server.close();});
+  for(const mode of ['redirect','limit','oversized','invalid','stalled']){
+    server.mode=mode;const gateway=new McpGateway({...options,url:`http://127.0.0.1:${server.address().port}`,timeoutMs:mode==='stalled'?150:5000});
+    try{
+      const response=gateway.rpc('tools/list',{});
+      if(mode==='limit')assert.deepEqual(await response,{tools:[]});
+      else await assert.rejects(response,{code:'mcp_unavailable'},mode);
+    }finally{gateway.close();}
   }
   assert.equal(redirected,0);
 });

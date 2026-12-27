@@ -50,9 +50,9 @@ test('verified OA requires explicit acknowledgment and uses pinned Talk text tra
 test('normal recipients retain real E2EE even with the OA acknowledgment; groups never query Buddy',async t=>{
   const f=fixture(t);f.negotiation=f.peer;
   const result=await f.driver.send(direct,'synthetic',ack);assert.equal(result.protection,'letter_sealing');assert.equal(result.notice,undefined);
-  assert.equal(f.options.e2ee,true);assert.equal(f.options.text,undefined);assert.equal(f.options.chunks.length,5);assert.equal(f.calls.some(c=>c[1]==='getBuddyDetail'),false);
+  assert.equal(f.options.e2ee,true);assert.equal(f.options.text,undefined);assert.equal(f.options.chunks.length,5);const buddyCalls=f.calls.filter(c=>c[1]==='getBuddyDetail').length;assert.equal(buddyCalls,0);
   f.client.e2ee.getE2EELocalPublicKey=async()=>{throw Object.assign(new Error('private'),{name:'RequestError',data:{code:'NOT_FOUND'}});};
-  await assert.rejects(f.driver.send({id:'c'+'3'.repeat(32),kind:'group'},'synthetic',ack),/GROUP_KEY_LOOKUP_NOT_FOUND/);assert.equal(f.sends(),1);
+  await assert.rejects(f.driver.send({id:'c'+'3'.repeat(32),kind:'group'},'synthetic',ack),/GROUP_KEY_LOOKUP_NOT_FOUND/);assert.equal(f.sends(),1);assert.equal(f.calls.filter(c=>c[1]==='getBuddyDetail').length,buddyCalls);
 });
 
 test('observed LINE_AT with businessAccount false requires acknowledgment and matching authenticated MID',async t=>{

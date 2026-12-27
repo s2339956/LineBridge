@@ -19,18 +19,22 @@ try {
   }
   store=new CredentialStore({directory,keychain});
   const creds={token:'synthetic-native-token-only',cfAccessClientId:'synthetic-native-id',cfAccessClientSecret:'synthetic-native-secret'};
+  const otherProfile=`synthetic-other-${randomUUID()}`,otherCreds={token:'synthetic-native-other-token',cfAccessClientId:'synthetic-native-other-id',cfAccessClientSecret:'synthetic-native-other-secret'};
   const enrolled=await store.create(profile,'https://synthetic.example',creds);assert.equal(enrolled.profile,profile);
+  await store.create(otherProfile,'https://other.synthetic.example',otherCreds);
   assert.deepEqual(await new CredentialStore({directory,keychain}).get(profile),{url:'https://synthetic.example',...creds});
+  assert.deepEqual(await new CredentialStore({directory,keychain}).get(otherProfile),{url:'https://other.synthetic.example',...otherCreds});
   await assert.rejects(store.create(profile,'https://synthetic.example',{token:'synthetic-conflict-token'}));
   assert.equal((await store.get(profile)).token,creds.token);
   await store.set(profile,'https://synthetic.example',{token:'synthetic-replacement-token'});
-  assert.equal((await store.get(profile)).token,'synthetic-replacement-token');
+  const replaced=await store.get(profile);assert.equal(replaced.token,'synthetic-replacement-token');assert.notEqual(replaced.token,creds.token);
+  assert.deepEqual(await store.get(otherProfile),{url:'https://other.synthetic.example',...otherCreds});
   if(process.platform==='win32') {
-    const bytes=await readFile(store.path(profile));assert.ok(!bytes.includes(Buffer.from(creds.token)));
+    const bytes=await readFile(store.path(profile));for(const token of [creds.token,replaced.token])assert.ok(!bytes.includes(Buffer.from(token)));
     await assert.rejects(store.dpapi('Unprotect',bytes,'different-profile'),{code:'credential_store_unavailable'});
   }
-  await store.forget(profile);await assert.rejects(store.get(profile));
-  if(process.platform==='win32')assert.deepEqual(await readdir(directory),[]);
+  await store.forget(profile);await assert.rejects(store.get(profile),{code:'credentials_required'});assert.deepEqual(await store.get(otherProfile),{url:'https://other.synthetic.example',...otherCreds});
+  if(process.platform==='win32')assert.deepEqual(await readdir(directory),[`${otherProfile}.dpapi`]);
   console.log(`${store.protection}: native synthetic enrollment, restart, replacement and deletion passed. No real credentials or LINE messages were used.`);
 } finally {
   await store?.forget(profile).catch(()=>{});

@@ -9,6 +9,9 @@ function section(start,end){
   assert.ok(from>=0&&to>from,'Dashboard function boundaries exist');
   return source.slice(from,to);
 }
+// 由 app.js 的原始宣告取得預設值；測試不另造一份聊天室篩選初始狀態。
+const appDefaults=vm.runInNewContext(`${section('let state,','let startupChecked=')}({chatFilter,chatAiFilter})`);
+const manualDiscovery=section("$('#discover-chats').addEventListener","$('#chat-filter').addEventListener");
 // Exercise the actual dashboard handlers without starting a service, browser,
 // timers, or LINE session. Only their DOM and HTTP boundaries are simulated.
 const handlers=[
@@ -24,9 +27,13 @@ function fixture(){
     if(!nodes.has(selector)){
       let html='';
       nodes.set(selector,{
-        textContent:'',value:'',focused:false,writes:0,listeners:{},attributes:{},
+        textContent:'',value:'',focused:false,writes:0,listeners:{},attributes:{},options:[],
         classList:{add(){},remove(){},toggle(){}},
-        get innerHTML(){return html;},set innerHTML(value){html=value;this.writes++;},
+        get innerHTML(){return html;},set innerHTML(value){
+          html=value;this.writes++;
+          if(selector==='#chat-pane')nodes.delete('#reader');
+          if(['#chat-pane','#reader','#send-form'].includes(selector))nodes.delete('#send-form textarea');
+        },
         matches(value){return value===':focus'&&this.focused;},
         querySelectorAll(){return [];},
         addEventListener(type,handler){this.listeners[type]=handler;},
@@ -44,20 +51,20 @@ function fixture(){
     tunnel:{connected:false,provider:'local'},tokens:[],vault:'synthetic'};
   const context={
     state,selectedAccount:account.id,selectedChat:oldChat.id,chats:[oldChat],
-    currentPage:'accounts',chatFilter:'all',chatAiFilter:'monitored',chatSearch:'',refreshRunning:false,reading:false,sending:false,startupChecked:false,
+    currentPage:'accounts',chatFilter:appDefaults.chatFilter,chatAiFilter:appDefaults.chatAiFilter,chatSearch:'',refreshRunning:false,reading:false,sending:false,startupChecked:false,
     chatListRefreshPending:false,observedDiscoveries:new Map(),observedSequences:new Map([[account.id,1]]),savingChatMonitoring:new Set(),
-    sendAttempt:{key:'synthetic-intent'},$:node,
+    sendAttempt:{key:'synthetic-intent'},$:node,a:account,
     document:{body:{dataset:{}},querySelectorAll(){return [];},querySelector(){return null;}},
-    api:async(path,options)=>{requests.push({path,options});if(path==='/state')return state;if(path===`/accounts/${account.id}/chats`)return next;throw new Error('Unexpected request: '+path);},
+    api:async(path,options)=>{requests.push({path,options});if(path==='/state')return state;if(path===`/accounts/${account.id}/chats`)return next;if(path===`/accounts/${account.id}/discover`)return {chats:next,warnings:[]};throw new Error('Unexpected request: '+path);},
     renderRefreshSettings(){},renderAccounts(){},renderLocalAccess(){},renderTokens(){},
     renderAudit(){},renderTunnel(){},renderMonitoring(){},renderAiInstructions(){},
     dashboard:{render(){}},archive:{render(){}},wizard:{sync(){},render(){}},providerName:value=>value,
-    renderAccountPane(){throw new Error('Discovery must preserve the account pane');},
+    renderAccountPane(){node('#chat-pane').innerHTML='new pane';},
     sessionFetch(){throw new Error('The permission controller boundary is mocked');},
     readMessages(){throw new Error('Discovery must not fetch messages');},
     escape:value=>String(value??'').replace(/[&<>"]/g,value=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[value])),
     nice:value=>({group:'群組',direct:'一對一',openchat:'OpenChat'}[value]??value),
-    chatName:chat=>chat.name
+    chatName:chat=>chat.name,action:async job=>job(),toast(){}
   };
   // This DOM harness mocks the permission controller boundary. Its real
   // confirmation, deadlines and HTTP reconciliation are tested in chat-access.
@@ -70,15 +77,18 @@ function fixture(){
   node('#chat-filter').options=['all','group','direct','openchat'].map(value=>({value,textContent:''}));
   node('#chat-ai-filter').options=['monitored','unmonitored','all'].map(value=>({value,textContent:''}));
   vm.createContext(context);vm.runInContext(handlers,context);
-  return {context,node,requests,next,account};
+  vm.runInContext(manualDiscovery,context);
+  const wizardDiscover=vm.runInContext(`({${section('  discover:async id=>','  enable:async')}}).discover`,context);
+  return {context,node,requests,next,account,wizardDiscover};
 }
-function assertReaderUnchanged(f){
+function assertReaderUnchanged(f,{allowDiscovery=false}={}){
   assert.equal(f.node('#reader').innerHTML,'Existing conversation');
   assert.equal(f.node('#reader').writes,1);
   assert.equal(f.node('#send-form textarea').value,'Unsent synthetic draft');
   assert.equal(f.context.selectedChat,'synthetic-old');
   assert.equal(f.context.sendAttempt.key,'synthetic-intent');
-  assert.ok(f.requests.every(request=>request.options===undefined),'No permission or message mutations');
+  if(allowDiscovery)assert.ok(f.requests.every(({path})=>path==='/state'||path.endsWith('/discover')||path.endsWith('/chats')),'Discovery only reads the room list');
+  else assert.ok(f.requests.every(request=>request.options===undefined),'No permission or message mutations');
 }
 
 test('automatic discovery updates chat controls in place without clearing the reader or draft',async()=>{
@@ -134,24 +144,31 @@ test('discovery on another page is applied when returning to the existing accoun
   assertReaderUnchanged(f);
 });
 
-test('manual and wizard discovery update the sidebar without clearing the reader, draft or intent',async()=>{
-  // Both handlers used to rebuild the whole account pane, replacing an open
-  // conversation (and its unsent draft) with a loading skeleton.
-  for(const [start,end] of [["$('#discover-chats').addEventListener","$('#chat-filter').addEventListener"],['  discover:async id=>','  enable:async']])assert.doesNotMatch(section(start,end),/renderAccountPane\(\)/,start);
-  const f=fixture();
-  f.context.showDiscoveredChats(f.account.id,f.next);
-  assert.match(f.node('#chat-list').innerHTML,/New room/);
-  assert.deepEqual(f.node('#chat-filter').options.map(option=>option.textContent),['全部 (2)','群組 (1)','一對一 (0)','OpenChat (1)']);
-  assert.equal(f.context.chatListRefreshPending,false);assertReaderUnchanged(f);
-  // A result for an account that is no longer selected changes nothing.
-  f.context.showDiscoveredChats('another-account',[]);assert.equal(f.context.chats,f.next);
-  // While a read or send is running the update waits, then flushes as before.
-  f.context.reading=true;f.context.showDiscoveredChats(f.account.id,[...f.next]);assert.equal(f.context.chatListRefreshPending,true);
+test('manual and wizard discovery each update the sidebar without replacing the reader, draft or intent',async()=>{
+  for(const entry of ['manual','wizard']){
+    const f=fixture(),reader=f.node('#reader'),compose=f.node('#send-form textarea');
+    // 先標示此輪背景探索已處理，避免 refresh 順帶更新清單，掩蓋入口缺少更新的錯誤。
+    f.context.observedDiscoveries.set(f.account.id,f.account.discovery.at);
+    if(entry==='manual')await f.node('#discover-chats').listeners.click();
+    else await f.wizardDiscover(f.account.id);
+    assert.deepEqual(f.requests.map(({path,options})=>[path,options?.method]),[[`/accounts/${f.account.id}/discover`,'POST'],['/state',undefined]]);
+    assert.match(f.node('#chat-list').innerHTML,/New room/,entry);
+    assert.deepEqual(f.node('#chat-filter').options.map(option=>option.textContent),['全部 (2)','群組 (1)','一對一 (0)','OpenChat (1)']);
+    assert.equal(f.context.chatListRefreshPending,false);assertReaderUnchanged(f,{allowDiscovery:true});
+    assert.equal(f.node('#reader'),reader);assert.equal(f.node('#send-form textarea'),compose);
+  }
+});
+
+test('discovery ignores an old account and defers UI changes while reading',()=>{
+  const f=fixture(),initial=f.context.chats;
+  f.context.showDiscoveredChats('another-account',[]);assert.equal(f.context.chats,initial);
+  f.context.reading=true;f.context.showDiscoveredChats(f.account.id,f.next);assert.equal(f.context.chatListRefreshPending,true);
   f.context.reading=false;f.context.flushDiscoveredChats();assert.equal(f.context.chatListRefreshPending,false);assertReaderUnchanged(f);
 });
 
 test('AI monitoring filter defaults to monitored rooms and combines with type and normalized search',()=>{
   const f=fixture();
+  assert.equal(appDefaults.chatFilter,'all');assert.equal(appDefaults.chatAiFilter,'monitored');assert.equal(f.context.chatAiFilter,'monitored');
   f.context.chats=[...f.next,{id:'excluded',name:'Other room',kind:'group',enabled:0}];
   f.context.renderChatList();
   assert.match(f.node('#chat-list').innerHTML,/Existing room/);

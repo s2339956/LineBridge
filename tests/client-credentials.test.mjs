@@ -10,25 +10,45 @@ const creds={token:'synthetic-token-only',cfAccessClientId:'synthetic-access-id'
 test('all OS adapters store through private pipes, restart and delete only their selected profile (mock helpers)',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'linebridge-credential-mock-'));t.after(()=>removeClientFixture(dir));
   for(const platform of ['win32','darwin','linux']) {
-    let saved;const calls=[];
+    const saved=new Map(),calls=[];
+    // 讓 mock 依實際 helper 參數分開保存 profile，避免測試替身把不同帳號混成同一筆。
+    const profileOf=(args,input='')=>{
+      if(platform==='win32'){
+        const context=args.at(-1).match(/FromBase64String\('([^']+)'\)/)?.[1];
+        return context&&Buffer.from(context,'base64').toString().split(':').at(-1);
+      }
+      const profile=args.indexOf('profile');if(profile>=0)return args[profile+1];
+      const account=args.indexOf('-a');if(account>=0)return args[account+1];
+      return input.match(/ -a (\S+)/)?.[1];
+    };
     const run=async(file,args,options)=>{
       calls.push({file,args,options});
       if(args[0]==='default-keychain')return {code:0,stdout:'"/tmp/synthetic keychain"\n'};
       if(platform==='win32') {
-        if(args.at(-1).includes('::Protect(')){saved=options.input;return {code:0,stdout:Buffer.from(`protected:${saved}`).toString('base64')};}
-        assert.equal(Buffer.from(options.input,'base64').toString(),`protected:${saved}`);return {code:0,stdout:saved};
+        const profile=profileOf(args);
+        if(args.at(-1).includes('::Protect(')){saved.set(profile,options.input);return {code:0,stdout:Buffer.from(`protected:${options.input}`).toString('base64')};}
+        assert.equal(Buffer.from(options.input,'base64').toString(),`protected:${saved.get(profile)}`);return {code:0,stdout:saved.get(profile)};
       }
-      if(args.includes('-i')){saved=options.input.match(/ -w (\S+)/)[1];return {code:0,stdout:''};}
-      if(args[0]==='store'){saved=options.input;return {code:0,stdout:''};}
-      if(['find-generic-password','lookup'].includes(args[0]))return {code:0,stdout:saved+(platform==='darwin'?'\n':'')};
-      saved=undefined;return {code:0,stdout:''};
+      const profile=profileOf(args,options.input);
+      if(args.includes('-i')){saved.set(profile,options.input.match(/ -w (\S+)/)[1]);return {code:0,stdout:''};}
+      if(args[0]==='store'){saved.set(profile,options.input);return {code:0,stdout:''};}
+      if(args[0]==='search')return {code:0,stdout:saved.has(profile)?'[synthetic-item]\n':''};
+      if(args[0]==='find-generic-password')return saved.has(profile)?{code:0,stdout:`${saved.get(profile)}\n`}:{code:44,stdout:''};
+      if(args[0]==='lookup')return saved.has(profile)?{code:0,stdout:saved.get(profile)}:{code:1,stdout:''};
+      if(args[0]==='delete-generic-password'||args[0]==='clear'){saved.delete(profile);return {code:0,stdout:''};}
+      return {code:0,stdout:''};
     };
     const options={platform,directory:dir,run,env:{}};
     const first=new CredentialStore(options);await first.set('test','https://gateway.example',creds);
+    const other={...creds,token:'synthetic-other-token'};
+    await first.set('other','https://other.example',other);
     assert.deepEqual(await new CredentialStore(options).get('test'),{url:'https://gateway.example',...creds});
+    assert.deepEqual(await new CredentialStore(options).get('other'),{url:'https://other.example',...other});
     for(const call of calls){assert.ok(!JSON.stringify(call.args).includes(creds.token));assert.ok(!JSON.stringify(call.args).includes(creds.cfAccessClientSecret));assert.equal(call.options.timeoutMs,10000);}
     if(platform==='win32'){const bytes=await readFile(join(dir,'test.dpapi'));assert.ok(!bytes.includes(Buffer.from(creds.token)));}
     await first.forget('test');
+    await assert.rejects(first.get('test'),{code:'credentials_required'});
+    assert.deepEqual(await first.get('other'),{url:'https://other.example',...other});
   }
 });
 test('failed protection, missing helpers and corrupt stored output fail closed without a plaintext file',async t=>{

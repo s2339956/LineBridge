@@ -40,7 +40,8 @@ test('PKCE login consumes one-use state; tokens are encrypted and never returned
 });
 test('Cloudflare setup protects Access before publishing DNS and encrypts connector/service credentials',async t=>{
   const {cf,store,tunnels,calls}=fixture(t);await signIn(cf);await cf.provision(tunnels,3211,{accountId:'account',zoneId:'zone',hostname:'line.example.com'});
-  const writes=calls.filter(c=>['POST','PUT'].includes(c.method)&&c.path.startsWith('/client/v4')).map(c=>c.path);assert.ok(writes[0].endsWith('/access/apps'));assert.ok(writes.at(-1).endsWith('/dns_records'));assert.ok(writes.indexOf('/client/v4/accounts/account/access/apps/app/policies')<writes.indexOf('/client/v4/zones/zone/dns_records'));
+  const writes=calls.filter(c=>['POST','PUT'].includes(c.method)&&c.path.startsWith('/client/v4')).map(c=>c.path),policyIndex=writes.indexOf('/client/v4/accounts/account/access/apps/app/policies'),dnsIndex=writes.indexOf('/client/v4/zones/zone/dns_records');
+  assert.ok(writes[0].endsWith('/access/apps'));assert.ok(writes.at(-1).endsWith('/dns_records'));assert.ok(policyIndex>=0);assert.ok(dnsIndex>=0);assert.ok(policyIndex<dnsIndex);
   assert.equal(cf.status().setup.phase,'complete');assert.equal(tunnels.config().audience,'test-audience');assert.equal(cf.serviceToken().clientSecret,'private-service-secret');
   assert.ok(!JSON.stringify(store.setting('cloudflareSetup')).includes('private'));assert.ok(!store.setting('cloudflareServiceToken').includes('private-service-secret'));
   await assert.rejects(cf.provision(tunnels,3211,{accountId:'account',zoneId:'zone',hostname:'line.example.com'}),{code:'cloudflare_setup_exists'});

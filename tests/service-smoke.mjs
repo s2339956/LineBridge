@@ -27,7 +27,8 @@ try{
   await client.close();
   const token=await call('/tokens','POST',{name:'remote reader',days:1,grants:[{accountId:id,read:true,send:false}]});
   client=new Client({name:'LineBridge token integration check',version:'1.0'});await client.connect(new StreamableHTTPClientTransport(new URL(`${gateway}/mcp`),{requestInit:{headers:{Authorization:`Bearer ${token.token}`}}}));
-  await call(`/tokens/${token.id}`,'DELETE');let revoked=false;try{await client.callTool({name:'line_list_accounts',arguments:{}});}catch{revoked=true;}assert.equal(revoked,true);
+  await call(`/tokens/${token.id}`,'DELETE');
+  await assert.rejects(client.callTool({name:'line_list_accounts',arguments:{}}),{code:401,message:/invalid_token/});
   assert.equal(readFileSync(join(data,'bridge.sqlite-wal')).includes(Buffer.from('synthetic-integration-message')),false);
   console.log('Node HTTP + official MCP client: token-free local setup, live permissions, encrypted inbox, send replay and token revocation passed. All sends were synthetic.');
 }finally{

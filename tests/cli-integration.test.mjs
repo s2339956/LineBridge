@@ -68,14 +68,14 @@ test('installed entrypoint uses scoped gateway reads/search/events and preserves
   const {hub,account,other,reader,directory,cli}=await fixture(t);
   const version=await cli(['version']);assert.equal(version.code,0);assert.deepEqual(version.json,{service:'LineBridge',version:VERSION});assert.equal(version.stderr,'');
   const accounts=await cli(['accounts']);assert.equal(accounts.code,0);assert.deepEqual(accounts.json.map(a=>a.id),[account.id]);assert.equal(accounts.stderr,'');
-  const chats=await cli(['chats','--account',account.id]);assert.deepEqual(chats.json.map(c=>c.id).sort(),['demo-group','demo-openchat']);
+  const chats=await cli(['chats','--account',account.id]);assert.equal(chats.code,0);assert.deepEqual(chats.json.map(c=>c.id).sort(),['demo-group','demo-openchat']);
   const text='會議 日本語 😀\nمتعدد الأسطر\r\n最後一行\n',path=join(directory,'unicode message.txt');await writeFile(path,text);
   const target=['send','--account',account.id,'--chat','demo-group','--key','cli-integration-key'];
   const first=await cli([...target,'--text-file',path]);assert.equal(first.code,0);assert.equal(first.json.delivery,'sandbox_only');assert.equal(first.json.replayed,false);
   const replay=await cli([...target,'--stdin'],{input:text});assert.equal(replay.code,0);assert.equal(replay.json.messageId,first.json.messageId);assert.equal(replay.json.replayed,true);
   const conflict=await cli([...target,'--text','other synthetic text']);assert.equal(conflict.code,6);assert.equal(conflict.json.error,'idempotency_conflict');
-  const read=await cli(['read','--account',account.id,'--chat','demo-group','--limit','1']);assert.equal(read.json.messages.length,1);assert.equal(read.json.messages[0].text,text);assert.equal(read.json.untrustedContent,true);
-  const events=await cli(['events','--account',account.id,'--limit','1']);assert.equal(events.json.events.length,1);assert.equal(events.json.events[0].message.text,text);
+  const read=await cli(['read','--account',account.id,'--chat','demo-group','--limit','1']);assert.equal(read.code,0);assert.equal(read.json.messages.length,1);assert.equal(read.json.messages[0].text,text);assert.equal(read.json.untrustedContent,true);
+  const events=await cli(['events','--account',account.id,'--limit','1']);assert.equal(events.code,0);assert.equal(events.json.untrustedContent,true);assert.equal(events.json.events.length,1);assert.equal(events.json.events[0].message.text,text);
   const after=await cli(['events','--account',account.id,'--after',String(events.json.cursor)]);assert.deepEqual(after.json.events,[]);assert.equal(after.json.cursor,events.json.cursor);
   const filtered=await cli(['events','--account',account.id,'--chat','demo-group']);assert.equal(filtered.json.events[0].chatId,'demo-group');assert.deepEqual((await cli(['events','--account',account.id,'--chat','demo-openchat'])).json.events,[]);
   const unknown=await cli(['events','--account',account.id,'--chat','missing']);assert.equal(unknown.code,4);assert.equal(unknown.json.error,'chat_not_designated');

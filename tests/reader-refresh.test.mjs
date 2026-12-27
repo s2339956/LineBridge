@@ -172,3 +172,17 @@ test('a forced monitor refresh failure leaves the version retryable',async()=>{
   assert.equal(calls.length,4);
   assert.equal(context.monitorVersion,JSON.stringify(['account-a',1,0,1,'connected']));
 });
+
+test('a full account refresh keeps the editor only for the same account and chat',async()=>{
+  const start=source.indexOf('async function loadChats()'),end=source.indexOf('function renderAccountPane()',start);
+  assert.ok(start>=0&&end>start);
+  const original={draft:'待送草稿'};let reader=original;
+  const context={state:{accounts:[{id:'a'},{id:'b'}]},selectedAccount:'a',selectedChat:'c',readerChat:'a\nc',
+    observedDiscoveries:new Map(),api:async()=>[{id:'c'},{id:'other'}],
+    $:selector=>selector==='#reader'?reader:null,readMessages:async()=>{},
+    renderAccountPane(){reader={replaceWith(node){reader=node;}};}};
+  vm.runInNewContext(source.slice(start,end),context);
+  await context.loadChats();assert.equal(reader,original);
+  context.selectedChat='other';await context.loadChats();assert.notEqual(reader,original);
+  reader=original;context.selectedChat='c';context.selectedAccount='b';await context.loadChats();assert.notEqual(reader,original);
+});

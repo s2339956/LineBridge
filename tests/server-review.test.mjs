@@ -132,7 +132,8 @@ test('search pages follow the FTS rowid, which is the message sequence, without 
     }
   });
   assert.ok(!details.some(d=>/TEMP B-TREE|message_search VIRTUAL TABLE INDEX \d+:=/.test(d)),details.join('; '));
-  assert.ok(details.filter(d=>/message_search/.test(d)).every(d=>/^SCAN message_search/.test(d)),details.join('; '));
+  const searchPlans=details.filter(d=>/message_search/.test(d));assert.ok(searchPlans.length,details.join('; '));
+  assert.ok(searchPlans.every(d=>/^SCAN message_search/.test(d)),details.join('; '));
 });
 
 test('archive status counts and latest time come from indexes, with and without a chat scope',async t=>{
@@ -153,7 +154,8 @@ test('event polling walks one account in sequence order without sorting its whol
   for(;;){const page=hub.events(adminActor,ids[1],after,40);if(!page.events.length)break;seen.push(...page.events.map(e=>e.sequence));after=page.cursor;}
   assert.deepEqual(seen,expected);
   const token=hub.createToken({name:'Scoped reader',grants:[{accountId:ids[1],read:true,send:false,chatIds:['demo-openchat']}]}),actor=hub.authenticate(token.token);
-  assert.deepEqual(hub.events(actor,ids[1],0,100).events.map(e=>e.chatId).filter(chat=>chat!=='demo-openchat'),[]);
+  const scoped=hub.events(actor,ids[1],0,100).events,scopedExpected=store.db.prepare("SELECT seq FROM messages WHERE account_id=? AND chat_id='demo-openchat' ORDER BY seq").all(ids[1]).map(row=>row.seq);
+  assert.ok(scopedExpected.length);assert.deepEqual(scoped.map(e=>e.sequence),scopedExpected);assert.ok(scoped.every(e=>e.chatId==='demo-openchat'));
   const details=plans(store,/ORDER BY m\.seq LIMIT/,()=>{hub.events(adminActor,ids[1],0,100);hub.events(adminActor,ids[1],expected.at(-5),100);});
   assert.ok(!details.some(d=>/TEMP B-TREE/.test(d)),details.join('; '));
 });

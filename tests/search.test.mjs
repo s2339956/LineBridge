@@ -64,7 +64,8 @@ test('newest-first pagination skips substring false positives and never loses ca
   const first=hub.search(adminActor,{query:'abcdef',limit:1});assert.equal(first.results.length,0);assert.equal(first.scanned,500);assert.equal(first.hasMore,true);
   const second=hub.search(adminActor,{query:'abcdef',limit:1,before:first.nextBefore});assert.equal(second.results.length,1);assert.equal(second.results[0].message.text,'abcdef');assert.equal(second.hasMore,false);
   add('abcdef last');const a=hub.search(adminActor,{query:'abcdef',limit:1});assert.equal(a.hasMore,true);
-  const b=hub.search(adminActor,{query:'abcdef',limit:10,before:a.nextBefore});assert.ok(b.results.every(r=>r.sequence<a.results[0].sequence));
+  const b=hub.search(adminActor,{query:'abcdef',limit:10,before:a.nextBefore});assert.equal(b.scanned,500);assert.equal(b.results.length,0);assert.equal(b.hasMore,true);
+  const c=hub.search(adminActor,{query:'abcdef',limit:10,before:b.nextBefore});assert.deepEqual(c.results.map(r=>r.message.text),['abcdef']);assert.ok(c.results.every(r=>r.sequence<a.results[0].sequence));assert.equal(c.hasMore,false);
 });
 
 test('legacy ciphertext is backfilled, missing index rows repaired, capture/index is atomic and account deletion clears both',async t=>{
@@ -132,16 +133,18 @@ test('time ranges use message instants, inclusive start/exclusive end, and prese
   store.db.prepare("UPDATE messages SET at='2000-01-01T00:00:00Z'").run();assert.equal(ids(range).length,3);
 });
 
-test('time filters precede the bounded candidate page and preserve empty-page continuation',async t=>{
+test('time filters precede bounded candidate pages and preserve an old hit after two empty pages',async t=>{
   const {hub,id}=await setup(t);let n=0;
   const add=(text,timestamp)=>hub.capture(id,'demo-group',{id:`bounded-${n++}`,text,timestamp});
-  add('abcdef','2026-10-06T00:00:00Z');
-  for(let i=0;i<502;i++)add('abc bcd cde def','2026-10-06T00:00:00Z');
-  for(let i=0;i<510;i++)add('abcdef','2026-10-07T00:00:00Z');
+  const older=add('abcdef older','2026-10-06T00:00:00Z'),newer=add('abcdef newer','2026-10-06T00:00:00Z');
+  // 兩頁候選都只有三元組假陽性，第三頁才會讀到最舊的兩筆真正命中。
+  for(let i=0;i<1002;i++)add('abc bcd cde def','2026-10-06T00:00:00Z');
+  // 保留時間篩選外的候選，確認查詢先套用時間範圍再切頁。
+  for(let i=0;i<510;i++)add('abcdef outside range','2026-10-07T00:00:00Z');
   const input={query:'abcdef',startTime:'2026-10-06T00:00:00Z',endTime:'2026-10-07T00:00:00Z',limit:1};
   const first=hub.search(adminActor,input);assert.equal(first.scanned,500);assert.equal(first.results.length,0);assert.equal(first.hasMore,true);
-  const second=hub.search(adminActor,{...input,before:first.nextBefore});assert.equal(second.results.length,1);assert.equal(second.scanned,3);assert.equal(second.hasMore,false);
-  assert.ok(second.results[0].sequence<first.nextBefore);
+  const second=hub.search(adminActor,{...input,before:first.nextBefore});assert.equal(second.scanned,500);assert.equal(second.results.length,0);assert.equal(second.hasMore,true);
+  const third=hub.search(adminActor,{...input,limit:2,before:second.nextBefore});assert.equal(third.scanned,4);assert.deepEqual(third.results.map(result=>result.sequence),[newer,older]);assert.equal(third.hasMore,false);assert.equal(third.nextBefore,null);
 });
 
 test('time range validation rejects ambiguous, impossible, reversed and equal bounds',()=>{

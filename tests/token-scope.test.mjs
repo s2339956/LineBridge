@@ -55,6 +55,13 @@ test('scope edits can change permissions, return to all chats, and remove an acc
   assert.equal(f.hub.accounts(actor())[0].permissions.send,true);
   f.update(f.readOnly,[{accountId:f.id,read:false,send:true,chatIds:['demo-group']}]);
   await assert.rejects(f.hub.read(actor(),f.id,'demo-group'),{code:'scope_denied'});
+  f.update(f.readSend,[{accountId:f.id,read:true,send:true,chatIds:['demo-group']}]);
+  await f.designate(true);
+  f.update(f.readOnly,[{accountId:f.id,read:true,send:false,chatIds:['demo-group']}]);
+  assert.deepEqual(chatsOf(f,f.readOnly),['demo-group']);
+  f.update(f.readOnly,[{accountId:f.id,read:true,send:false}]);
+  assert.equal(f.store.token(f.readOnly.id).grants[0].chatIds,undefined);
+  assert.deepEqual(chatsOf(f,f.readOnly),['demo-group','demo-openchat']);
   const other=(await f.hub.addAccount({label:'Second',kind:'demo'})).id;
   const both=f.hub.createToken({name:'two accounts',grants:[{accountId:f.id,read:true,send:false},{accountId:other,read:true,send:false}]});
   f.update(both,[{accountId:other,read:true,send:false}]);assert.deepEqual(f.store.token(both.id).grants.map(g=>g.accountId),[other]);
@@ -64,8 +71,12 @@ test('scope edits fail closed on stale, inactive, managed, undesignated or malfo
   const f=await fixture(t),grants=[{accountId:f.id,read:true,send:false,chatIds:['demo-group']}],before=()=>f.store.token(f.readOnly.id).grants;
   const original=before();
   assert.throws(()=>f.hub.updateTokenScope(f.readOnly.id,{grants,currentGrants:[{accountId:f.id,read:true,send:true}],confirmed:true}),{code:'token_scope_changed'});
-  // Reordered chat lists still identify the current scope.
-  f.update(f.readOnly,[{accountId:f.id,read:true,send:false,chatIds:['demo-group']}]);
+  f.hub.designate(f.id,'demo-openchat',true);
+  f.update(f.readOnly,[{...grants[0],chatIds:['demo-group','demo-openchat']}]);
+  const current=before()[0];
+  // 前端看到的現況只是順序不同，仍應能以它為依據縮小授權。
+  f.update(f.readOnly,grants,{currentGrants:[{...current,chatIds:current.chatIds.toReversed()}]});
+  assert.deepEqual(before(),grants);f.hub.designate(f.id,'demo-openchat',false);
   assert.throws(()=>f.update(f.readOnly,[{accountId:f.id,read:true,send:false,chatIds:['demo-openchat']}]),{code:'chat_not_designated'});
   assert.throws(()=>f.update(f.readOnly,[{accountId:f.id,read:true,send:false,chatIds:['missing-chat']}]),{code:'chat_not_found'});
   assert.throws(()=>f.update(f.readOnly,[{accountId:f.id,read:true,send:false,chatIds:['demo-group','demo-group']}]),{code:'duplicate_chat'});

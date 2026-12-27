@@ -20,7 +20,10 @@ async function boot(data,p,...flags){
   const child=spawn(process.execPath,[cli,'serve','--data-dir',data,'--admin-port',String(p.adminPort),'--gateway-port',String(p.gatewayPort),...flags],{windowsHide:true,stdio:['ignore','pipe','pipe']});let output='';child.stdout.on('data',b=>{output+=b;});child.stderr.on('data',b=>{output+=b;});
   try{for(let i=0;i<150;i++){if(child.exitCode!==null)throw new Error(output);try{if((await fetch(`http://127.0.0.1:${p.gatewayPort}/health`)).ok)return child;}catch{}await wait(50);}throw new Error(`Service failed: ${output}`);}catch(e){child.kill();throw e;}
 }
-async function exit(child){if(child.exitCode!==null)return;await Promise.race([once(child,'exit'),wait(10000).then(()=>{throw new Error('Service did not exit');})]);}
+async function exit(child,ms=10000){
+  if(child.exitCode!==null||child.signalCode!==null)return;
+  await once(child,'exit',{signal:AbortSignal.timeout(ms)});
+}
 test('CLI locks the data directory, backs up an existing SQLite store, persists the inbox, and stops by verified service identity',async t=>{
   const data=await mkdtemp(join(tmpdir(),'linebridge-service-test-')),p=await ports();let child;
   t.after(async()=>{if(child?.exitCode===null){child.kill();await exit(child);}const path=resolve(data),base=resolve(tmpdir())+sep;if(!path.startsWith(base)||!path.slice(base.length).startsWith('linebridge-service-test-'))throw new Error('Unsafe cleanup');await rm(path,{recursive:true,force:true});});
@@ -78,11 +81,10 @@ test('an unconfirmed worker drain still stops the connector and releases listene
   const service=await startService({dataDir:directory,adminPort:p.adminPort,gatewayPort:p.gatewayPort,requireToken:false,defaultProvider:'local'}),data=service.dataDir;
   // A running connector keeps the process alive unless shutdown still closes it.
   connector=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:['ignore','ignore','pipe']});service.tunnels.child=connector;
-  const exited=new Promise(resolve=>connector.once('exit',()=>resolve(true)));
   await writeRecord(data,'maintenance.json',{version:1,id:'synthetic-maintenance',dataDir:data,service:{runtime:'node',instance:service.instance,pid:process.pid,adminPort:p.adminPort,gatewayPort:p.gatewayPort,dataDir:data},serviceDrained:false});
   service.hub.worker.drain=async()=>{throw new HubError(503,'worker_drain_failed','The LINE worker did not confirm a complete drain.');};
   await assert.rejects(service.shutdown(),{code:'worker_drain_failed'});
-  assert.equal(await Promise.race([exited,wait(5000).then(()=>false)]),true,'the connector is stopped');
+  await exit(connector,5000);
   assert.deepEqual(['SIGINT','SIGTERM'].map(name=>process.listenerCount(name)),signals,'signal handlers are removed');
   await assert.rejects(readFile(join(data,'service.json')),{code:'ENOENT'});await assert.rejects(readFile(join(data,'server.pid')),{code:'ENOENT'});
   const lease=tryLease(data,'service');assert.ok(lease,'the data lock is released');lease.close();

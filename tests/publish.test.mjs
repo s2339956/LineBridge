@@ -33,10 +33,10 @@ test('publish options and native platform selection', () => {
 
 test('Rosetta detection requires Apple Silicon hardware and working Intel execution', () => {
   for (const scenario of ['available', 'intel', 'missing', 'sysctl failure']) {
-    const calls = [];
+    const calls = [], timeouts = [];
     const available = hasRosetta('darwin', {run: (executable, args, options) => {
       calls.push([executable, args]);
-      assert.ok(options.timeout > 0);
+      timeouts.push(options.timeout);
       if (executable === '/usr/sbin/sysctl') {
         if (scenario === 'sysctl failure') throw new Error('sysctl unavailable');
         return scenario === 'intel' ? '0\n' : '1\n';
@@ -45,11 +45,16 @@ test('Rosetta detection requires Apple Silicon hardware and working Intel execut
       return '';
     }});
     assert.equal(available, scenario === 'available');
+    assert.ok(timeouts.length>0);assert.ok(timeouts.every(timeout=>timeout>0));
     assert.deepEqual(calls[0], ['/usr/sbin/sysctl', ['-n', 'hw.optional.arm64']]);
     if (['available', 'missing'].includes(scenario)) assert.deepEqual(calls[1], ['/usr/bin/arch', ['-x86_64', '/usr/bin/true']]);
     else assert.equal(calls.length, 1);
   }
-  for (const platform of ['win32', 'linux']) assert.equal(hasRosetta(platform, {run: () => assert.fail('Only macOS probes Rosetta')}), false);
+  for (const platform of ['win32', 'linux']) {
+    let probes = 0;
+    assert.equal(hasRosetta(platform, {run: () => { probes++; }}), false);
+    assert.equal(probes, 0, 'Only macOS probes Rosetta');
+  }
 });
 
 test('stage only current verified artifacts with distinct platform metadata names', async () => {

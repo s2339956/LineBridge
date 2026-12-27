@@ -74,7 +74,7 @@ test('diagnostic mode leaves repeated nonempty control pages initializing and ob
     assert.equal(current.pagination.checkpointSucceeded,true);assert.equal(current.pagination.baselineBefore,true);assert.equal(current.pagination.baselineAfter,true);
     assert.equal(current.status,'initializing');assert.equal(current.ready,false);assert.ok(current.lastSuccessAt);
   }
-  assert.ok(requests.every(request=>!request.continuationToken));assert.ok(saved.every(([,value])=>value.ready===false));
+  assert.equal(saved.length,3);assert.ok(requests.every(request=>!request.continuationToken));assert.ok(saved.every(([,value])=>value.ready===false));
   assert.deepEqual(captured,[]);monitor.stop();
 });
 

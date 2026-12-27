@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import crypto,{randomBytes} from 'node:crypto';
+import {syncBuiltinESMExports} from 'node:module';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
@@ -66,21 +67,29 @@ function driverFixture(t,device='IOSIPAD'){
 }
 
 test('real LineJS email login uses a fresh PIN and stores its certificate under a hashed key',async t=>{
-  for(const [device,method] of [['IOSIPAD','requestEmailLogin'],['DESKTOPWIN','requestEmailLoginV2']]){
-    const f=driverFixture(t,device),login=f.driver.client.loginProcess,pins=[];
-    login[method]=async function(address,secret,pincode){
-      assert.equal(address,email);assert.equal(secret,password);pins.push(pincode);
-      assert.equal(await this.getCert(address),pins.length>1?'synthetic-cert':undefined);
-      this.client.emit('pincall',pincode);await this.registerCert('synthetic-cert',address);return 'synthetic-access';
-    };
-    assert.deepEqual(await f.driver.login({email,password}),{displayName:'Synthetic',mid:self});
-    f.driver.ready=false;await f.driver.login({email,password});
-    assert.equal(pins.length,2);for(const pin of pins){assert.match(pin,/^\d{6}$/);assert.notEqual(pin,'114514');}
-    assert.deepEqual(f.pins,pins,'The PIN to type on the phone is the one used to wrap the E2EE key');
-    const keys=f.store.secrets(f.account.id).map(row=>row.key);
-    assert.ok(keys.some(key=>/^cert:[0-9a-f]{64}$/.test(key)));assert.ok(!keys.some(key=>key.includes(email)),'Vault key names never contain the address');
-    assert.equal(await f.storage.get('bridge.authToken'),'synthetic-access');
-  }
+  const originalRandomInt=crypto.randomInt,randomValues=[114514,7,314159,161803],randomCalls=[];
+  // 固定亂數以涵蓋合法的預設值與補零情境，測試結束後還原內建模組。
+  crypto.randomInt=(min,max)=>{randomCalls.push([min,max]);return randomValues[randomCalls.length-1];};syncBuiltinESMExports();
+  try {
+    let offset=0;
+    for(const [device,method] of [['IOSIPAD','requestEmailLogin'],['DESKTOPWIN','requestEmailLoginV2']]){
+      const f=driverFixture(t,device),login=f.driver.client.loginProcess,pins=[];
+      login[method]=async function(address,secret,pincode){
+        assert.equal(address,email);assert.equal(secret,password);pins.push(pincode);
+        assert.equal(await this.getCert(address),pins.length>1?'synthetic-cert':undefined);
+        this.client.emit('pincall',pincode);await this.registerCert('synthetic-cert',address);return 'synthetic-access';
+      };
+      assert.deepEqual(await f.driver.login({email,password}),{displayName:'Synthetic',mid:self});
+      f.driver.ready=false;await f.driver.login({email,password});
+      const expected=randomValues.slice(offset,offset+2).map(value=>String(value).padStart(6,'0'));offset+=2;
+      assert.deepEqual(pins,expected);for(const pin of pins)assert.match(pin,/^\d{6}$/);assert.notEqual(pins[0],pins[1]);
+      assert.deepEqual(f.pins,pins,'The PIN to type on the phone is the one used to wrap the E2EE key');
+      const keys=f.store.secrets(f.account.id).map(row=>row.key);
+      assert.ok(keys.some(key=>/^cert:[0-9a-f]{64}$/.test(key)));assert.ok(!keys.some(key=>key.includes(email)),'Vault key names never contain the address');
+      assert.equal(await f.storage.get('bridge.authToken'),'synthetic-access');
+    }
+    assert.deepEqual(randomCalls,randomValues.map(()=>[0,1e6]));
+  } finally {crypto.randomInt=originalRandomInt;syncBuiltinESMExports();}
 });
 
 test('real LineJS email login failures surface only a sanitized rejection',async t=>{
