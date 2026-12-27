@@ -25,14 +25,14 @@ function fixture(t,{polls,latest=5,latestFails=false,cursor={revision:5n,globalR
       t.mock.timers.setTime(Date.now()+(poll.wallMs??poll.holdMs));monotonic+=poll.holdMs;return poll.respond();
     }
     calls.latest++;
-    return latestFails?new Response(null,{status:503}):new Response(client.thrift.writeThrift([[10,0,latest]],'getLastOpRevision',Protocols[4]));
+    return latestFails?new Response(null,{status:503}):new Response(client.thrift.writeThrift([[10,0,typeof latest==='function'?latest(calls.latest):latest]],'getLastOpRevision',Protocols[4]));
   }});
   client=driver.client;client.legy.encrypted=false;client.authToken='synthetic-token-only';client.profile={mid:'u-self'};
   driver.storage={get:async key=>key==='monitor.talk'?cursor:undefined,set:async(key,value)=>{saved.push([key,value]);}};
   const monitor=new LiveMonitor(driver,(_event,state)=>states.push(state),()=>assert.fail('No messages are captured'),{random:()=>0});
   monitor.update([{id:'c-group',kind:'group'}]);
   t.after(async()=>{monitor.stop();await monitor.done();driver.stop();});
-  return {calls,saved,states,tick:async ms=>{t.mock.timers.tick(ms);await settle();}};
+  return {monitor,calls,saved,states,tick:async ms=>{t.mock.timers.tick(ms);await settle();}};
 }
 
 test('a held empty Talk HTTP 410 confirmed by the latest revision is an idle expiry, not a failure',async t=>{
@@ -132,4 +132,18 @@ test('a confirmed idle expiry after a real failure clears retrying and keeps the
   assert.equal(recovered.status,'running');assert.equal(recovered.error,undefined);assert.ok(recovered.lastIdleExpiryAt);
   assert.deepEqual(recovered.lastFailure,failure.lastFailure);assert.equal(f.calls.sync,2);
   assert.ok(!JSON.stringify(f.states).includes('SYNTHETIC_PRIVATE'));
+});
+
+test('即使手動探查顯示進度相同，之後的空 410 仍須重新查證，看到新進度就重試',async t=>{
+  const held=Promise.withResolvers();
+  const f=fixture(t,{polls:[gone(),{holdMs:80000,respond:()=>held.promise}],latest:n=>n===3?6:5});
+  t.after(()=>held.resolve(new Response(null,{status:410})));
+  await f.tick(1000);await f.tick(250);
+  const state=f.states.at(-1),success=state.lastSuccessAt;
+  assert.equal(state.status,'polling');assert.equal(f.calls.latest,1);
+  assert.deepEqual(await f.monitor.probeTalk(state.lastAttemptAt),{outcome:'unchanged',durationMs:0});
+  assert.equal(f.calls.latest,2);assert.equal(f.saved.length,1);
+  held.resolve(new Response(null,{status:410}));await settle();
+  assert.equal(f.calls.latest,3);assert.equal(f.saved.length,1);
+  assert.equal(f.states.at(-1).status,'retrying');assert.equal(f.states.at(-1).lastSuccessAt,success);
 });

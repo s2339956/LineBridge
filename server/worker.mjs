@@ -110,6 +110,7 @@ export class ProtocolWorker {
       send:(chat,text,options,beforeDispatch)=>worker.call('send',{accountId:id,chat,text,options},40000,undefined,beforeDispatch),
       resolveMessageNames:(chat,messages)=>call('resolve_names',{chat,messages}),
       startMonitor:(chats,reset,refreshIntervalMs,monitorRevision)=>call('monitor_start',{chats,reset,refreshIntervalMs,monitorRevision}),
+      probeTalk:(monitorRevision,lastAttemptAt,signal)=>worker.call('monitor_talk_probe',{accountId:id,session,monitorRevision,lastAttemptAt},7000,signal),
       setRefreshInterval:refreshIntervalMs=>call('monitor_interval',{refreshIntervalMs}),
       updateMonitor:chats=>call('monitor_update',{chats}),
       stopMonitor:()=>call('monitor_stop'),

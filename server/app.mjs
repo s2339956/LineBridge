@@ -98,6 +98,10 @@ export function createApps({hub,tunnels,root,adminPort=3210,gatewayPort=3211,clo
     try{res.json(await chatAccess.applyScope(req.params.id,req.body,{signal:controller.signal}));}finally{res.off('close',cancel);}
   }));
   admin.post('/admin/accounts/:id/monitor',asyncRoute(async(req,res)=>res.json(await hub.monitor(req.params.id,req.body.enabled))));
+  admin.post('/admin/accounts/:id/monitor/talk-probe',asyncRoute(async(req,res)=>{
+    const controller=new AbortController(),cancel=()=>{if(!res.writableEnded)controller.abort();};res.once('close',cancel);
+    try{res.json(await hub.probeTalk(req.params.id,jsonBody(req),controller.signal));}finally{res.off('close',cancel);}
+  }));
   admin.post('/admin/accounts/:id/monitor/gap/acknowledge',(req,res)=>res.json(hub.acknowledgeTalkGap(req.params.id,req.body.gapAt)));
   admin.put('/admin/accounts/:id/openchat-history',(req,res)=>res.json(hub.setOpenchatHistory(req.params.id,req.body)));
   admin.put('/admin/accounts/:id/local-access',(req,res)=>res.json(hub.setLocalAccess(req.params.id,req.body)));

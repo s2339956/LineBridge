@@ -9,6 +9,7 @@ import {createWizard} from './wizard.js';
 import {createArchive} from './archive.js';
 import {createDashboard} from './dashboard.js';
 import {createActivity} from './activity.js';
+import {talkDiagnosticMarkup,monitorHealthText,monitorHealthTone} from './talk-status.js';
 import {aiInstructionsCard,renderAiInstructions} from './ai-instructions.js';
 import {copyText,confirmButton,navIndicator} from './ui.js';
 const $=selector=>document.querySelector(selector);
@@ -350,12 +351,16 @@ function renderMonitoring(){
   renderRetention();$('#monitor-account').value=monitorAccount || '';$('#monitor-account').disabled=!state.accounts.length;
   const a=state.accounts.find(a=>a.id===monitorAccount),m=a?.monitor ?? {enabled:false,status:'off',storedMessages:0};
   const toggle=$('#toggle-monitor');toggle.setAttribute('aria-checked',String(!!m.enabled));toggle.disabled=!a||(!m.enabled&&a.status!=='connected');
-  const live=a&&m.enabled&&a.status==='connected',facts=a?[nice(a.status==='connected'?m.status:m.enabled?'disconnected':'off'),`${a.designatedChats} 個聊天室`,...(a.localSetup?.grantActive&&a.localSetup.autoMonitorNewChats?['自動加入新聊天室']:[]),`已存 ${(m.storedMessages || 0).toLocaleString('zh-TW')} 則`,...(m.unreadableMessages>0?[`其中 ${m.unreadableMessages.toLocaleString('zh-TW')} 則無法解密`]:[]),...(m.coverageSince?[`涵蓋自 ${short(m.coverageSince)}`]:[]),...(m.lastMessage?[`最新 ${short(m.lastMessage)}`]:[])]:[];
+  const live=a&&m.enabled&&a.status==='connected'&&monitorHealthTone(m)==='good',facts=a?[a.status==='connected'&&m.enabled?monitorHealthText(m):nice(a.status==='connected'?m.status:m.enabled?'disconnected':'off'),`${a.designatedChats} 個聊天室`,...(a.localSetup?.grantActive&&a.localSetup.autoMonitorNewChats?['自動加入新聊天室']:[]),`已存 ${(m.storedMessages || 0).toLocaleString('zh-TW')} 則`,...(m.unreadableMessages>0?[`其中 ${m.unreadableMessages.toLocaleString('zh-TW')} 則無法解密`]:[]),...(m.coverageSince?[`涵蓋自 ${short(m.coverageSince)}`]:[]),...(m.lastMessage?[`最新 ${short(m.lastMessage)}`]:[])]:[];
   $('#monitor-detail').innerHTML=a?`<span class="dot ${live?'good live':m.enabled?'warn':''}"></span>${escape(facts.join(' · '))}`:'';
   const streams=Array.isArray(m.streams)?m.streams:Object.values(m.streams ?? {});
   const healthLabel={healthy:'正常',stale:`超過 ${(m.staleAfterMs??75000)/1000} 秒未成功`,waiting:'等待首次成功',initializing:'同步中',retrying:'重試中',gap:'可能有漏訊息',disconnected:'帳號未連線',off:'已停止',sandbox:'沙盒',no_chats:'尚未開放聊天室'};
   const acknowledging=document.activeElement?.id==='acknowledge-gap';
+  const diagnosticsOpen=$('#monitor-streams [data-talk-diagnostics]')?.open;
   $('#monitor-streams').innerHTML=a?streams.map(s=>{const kind=s.health==='healthy'?'good':['stale','retrying','disconnected','gap'].includes(s.health)?'warn':'',tip=[`最後成功：${s.lastSuccessAt?when(s.lastSuccessAt):s.channel==='demo'?'沙盒不輪詢 LINE':'尚無紀錄'}`,...(s.lastAttemptAt?[`最後嘗試：${when(s.lastAttemptAt)}`]:[]),...(s.channel!=='talk'&&s.channel!=='demo'?[s.channel]:[])].join('\n');return `<span class="stream" title="${escape(tip)}"><span class="dot ${kind}${kind==='good'?' live':''}"></span>${escape(s.channel==='demo'?'沙盒模式':`${s.channel==='talk'?'一對一與群組':'OpenChat'} · ${healthLabel[s.health]||nice(s.status)}`)}</span>${s.gapAt?`<small class="muted">${escape(`${when(s.gapAt)} LINE 改以完整同步接續，期間可能有漏收的訊息。`)}</small> <button class="btn sm" id="acknowledge-gap" data-gap-at="${escape(s.gapAt)}">我知道了</button>`:''}`;}).join('')||`<span class="stream"><span class="dot"></span>${escape(healthLabel[m.health]||'尚未開始輪詢')}</span>`:'';
+  const talk=streams.find(s=>s.channel==='talk');
+  $('#monitor-streams').insertAdjacentHTML('beforeend',talkDiagnosticMarkup(m.talkDiagnostics,escape,talk));
+  if(diagnosticsOpen)$('#monitor-streams [data-talk-diagnostics]')?.setAttribute('open','');
   if(acknowledging)$('#acknowledge-gap')?.focus();
   if(!a){feedAccount=null;$('#monitor-feed').innerHTML=`<div class="empty"><span class="empty-icon">${icon('pulse')}</span><h3>尚未連接帳號</h3><p>完成設定後，新訊息會出現在這裡。</p><div class="btn-row"><button class="btn primary" data-go="setup">開始設定</button></div></div>`;}
 }
@@ -424,6 +429,20 @@ async function refreshMonitorFeed(force=false){
 }
 $('#monitor-account').addEventListener('change',()=>{monitorAccount=$('#monitor-account').value;monitorVersion='';$('#monitor-feed').innerHTML='<div class="empty"><span class="spinner"></span></div>';renderMonitoring();action(()=>refreshMonitorFeed(true));});
 $('#toggle-monitor').addEventListener('click',()=>action(async()=>{const a=state.accounts.find(a=>a.id===monitorAccount);if(!a)return;const toggle=$('#toggle-monitor');toggle.disabled=true;toggle.setAttribute('aria-checked',String(!a.monitor?.enabled));try{await api(`/accounts/${a.id}/monitor`,{method:'POST',body:JSON.stringify({enabled:!a.monitor?.enabled})});await refresh();toast(state.accounts.find(account=>account.id===a.id)?.monitor.enabled?'已開始監聽':'已停止監聽');}finally{renderMonitoring();}}));
+$('#monitor-streams').addEventListener('click',event=>{
+  const probe=event.target.closest('#talk-probe');
+  if(!probe||probe.disabled)return;
+  const id=monitorAccount;probe.disabled=true;probe.textContent='查詢中';
+  void action(async()=>{
+    try{await api(`/accounts/${id}/monitor/talk-probe`,{method:'POST',body:JSON.stringify({lastAttemptAt:probe.dataset.attempt})});}
+    catch(error){if(error.code!=='talk_probe_unavailable')throw error;toast('本輪已結束或已查詢，正在更新狀態');}
+    finally{
+      while(refreshRunning)await new Promise(resolve=>setTimeout(resolve,50));
+      await refresh();
+      if(id===monitorAccount&&document.activeElement===document.body)$('#monitor-streams summary')?.focus();
+    }
+  });
+});
 $('#monitor-streams').addEventListener('click',event=>{const button=event.target.closest('#acknowledge-gap'),accountId=monitorAccount;if(!button)return;button.disabled=true;void action(async()=>{
   try{await api(`/accounts/${accountId}/monitor/gap/acknowledge`,{method:'POST',body:JSON.stringify({gapAt:button.dataset.gapAt})});}
   // A refresh already running may hold the state from before the acknowledgement.

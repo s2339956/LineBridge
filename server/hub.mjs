@@ -10,7 +10,7 @@ import { fail, HubError, SendRejectedError, publicError, asHubError, invalid } f
 import {initializeSearch,searchInput,searchTime,searchArchive,normalizeText} from './search.mjs';
 import {ACCOUNT_CHECK_TIMEOUT_MS,ACCOUNT_CHECK_INTERVAL_MS,accountDiagnostic,accountRetryDelay} from './account-health.mjs';
 import {refreshIntervalSeconds,automaticDiscoveryDelayMs,MIN_REFRESH_INTERVAL_SECONDS,MAX_REFRESH_INTERVAL_SECONDS,MAX_RETENTION_DAYS,RETENTION_CLEANUP_INTERVAL_MS,retentionDays,retentionCutoff} from './monitor-policy.mjs';
-import {recordTalkProgress,talkDiagnostics} from './talk-diagnostics.mjs';
+import {recordTalkProgress,talkDiagnostics,probeResult} from './talk-diagnostics.mjs';
 import {DebugLogging} from './debug-logging.mjs';
 import {validateFlex,assertFlexTransport} from './flex.mjs';
 import {imageResult,audioResult,archivedMedia} from './media.mjs';
@@ -112,7 +112,7 @@ export class Hub {
     return this.store.accounts().filter(a=>active.admin || active.grants.some(g=>g.accountId===a.id)).map(a=>{
       const grant=active.grants?.find(g=>g.accountId===a.id),view=this.view(a,grant?.chatIds);
       const runtime=this.runtime.get(a.id);
-      if(active.admin&&runtime?.status==='connected'&&view.monitor.enabled&&view.monitor.streams.talk&&runtime.talkDiagnostics)view.monitor.talkDiagnostics=talkDiagnostics(runtime.talkDiagnostics);
+      if(active.admin&&runtime?.status==='connected'&&view.monitor.enabled&&view.monitor.streams.talk&&runtime.talkDiagnostics)view.monitor.talkDiagnostics=talkDiagnostics(runtime.talkDiagnostics,view.monitor.streams.talk);
       // Archive statistics are read data: a send-only grant sees reception health only.
       if(grant&&!grant.read){const {storedMessages,unreadableMessages,lastSequence,lastMessage,rooms,...monitor}=view.monitor;view.monitor=monitor;}
       return {...view,...(!active.admin?{permissions:grant}:{})};
@@ -212,7 +212,8 @@ export class Hub {
         if(this.runtime.get(id)!==r||this.stopping||revision!==r.monitorRevision)return;
         // worker 的第一個 Talk polling 一定在基準 ACK 之後。舊監聽器的回報不可代替新的一輪。
         if(r.awaitingTalk&&r.status==='connected'&&stream.channel==='talk'&&stream.status==='polling'){
-          this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());r.awaitingTalk=false;
+          // 涵蓋時間寫入失敗仍保留待確認，下次 polling 再試，不能讓整個共用 worker 結束。
+          try{this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());r.awaitingTalk=false;}catch{}
         }
         r.monitorStreams??={};this.debug.poll(id,stream,r.monitorStreams[stream.channel]);r.monitorStreams[stream.channel]=stream;
       }
@@ -291,6 +292,24 @@ export class Hub {
     if(this.store.setting(`monitorRevision:${id}`,0)===revision)this.scheduleDiscovery(id,true);
     this.store.audit('local-admin','monitor.toggle',id,null,enabled?'enabled':'disabled');
     return monitorStatus(this.store,id,r?.monitorStreams,r?.status??'disconnected');
+  }
+  async probeTalk(id,input,signal){
+    const {lastAttemptAt}=z.object({lastAttemptAt:z.string().datetime()}).strict().parse(input);
+    const account=this.record(id),r=this.runtime.get(id),d=r?.talkDiagnostics;
+    const stream=this.view(account).monitor.streams.talk;
+    const unavailable=()=>fail(409,'talk_probe_unavailable','The Talk poll changed or is not eligible for a progress check.');
+    if(this.stopping||account.kind!=='line'||!r?.driver?.ready||!d||!stream||lastAttemptAt!==stream.lastAttemptAt||
+      !talkDiagnostics(d,stream).probeAvailable||signal?.aborted)unavailable();
+    // 以同一輪的時間戳與監聽世代限制並行點擊。探查結果不回寫收訊狀態。
+    const checking=d.probe={outcome:'checking'};
+    try{
+      const result=probeResult.safeParse(await r.driver.probeTalk(r.monitorRevision,lastAttemptAt,signal));
+      if(!result.success||signal?.aborted||this.stopping||this.runtime.get(id)!==r||r.talkDiagnostics!==d||d.probe!==checking||
+        this.view(account).monitor.streams.talk?.lastAttemptAt!==lastAttemptAt)unavailable();
+      d.probe=result.data;return result.data;
+    }finally{
+      if(d.probe===checking)d.probe={outcome:'unavailable'};
+    }
   }
   // The caller names the gap it saw, so a newer one is never dismissed unseen.
   acknowledgeTalkGap(id,gapAt){

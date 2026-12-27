@@ -1,6 +1,6 @@
 import {normalizeMessage} from '../server/drivers.mjs';
 import timers from 'node:timers/promises';
-import {TALK_POLL_TIMEOUT_MS,DEFAULT_REFRESH_INTERVAL_SECONDS,TALK_REARM_MS,TALK_IDLE_EXPIRY_MIN_MS,talkRearmDelayMs,monitorRetryMs} from '../server/monitor-policy.mjs';
+import {MONITOR_STALE_AFTER_MS,TALK_POLL_TIMEOUT_MS,DEFAULT_REFRESH_INTERVAL_SECONDS,TALK_REARM_MS,TALK_IDLE_EXPIRY_MIN_MS,talkRearmDelayMs,monitorRetryMs} from '../server/monitor-policy.mjs';
 import {rpcDiagnostic} from '../server/rpc-transport.mjs';
 import {accountDiagnostic} from '../server/account-health.mjs';
 import {TalkRound} from './talk-progress.mjs';
@@ -64,9 +64,10 @@ export class LiveMonitor {
   }
   update(chats){
     this.allowed=new Map(chats.map(c=>[c.id,c]));
+    if(this.waitingTalk?.probe&&!this.hasTalk())this.waitingTalk.probe.abort();
     this.square.update(chats);
   }
-  stop(){this.active=false;this.pendingNames?.clear();this.abort.abort();for(const room of this.rooms.values())room.stop();}
+  stop(){this.active=false;this.waitingTalk?.probe?.abort();this.pendingNames?.clear();this.abort.abort();for(const room of this.rooms.values())room.stop();}
   async done(){await Promise.all([this.talkTask,this.square.task]);}
   retryDelay(attempt,error){return monitorRetryMs(attempt,rpcDiagnostic(error).retryAfterMs,this.random);}
   diagnostic(...args){return pollDiagnostic(...args);}
@@ -93,6 +94,7 @@ export class LiveMonitor {
     // Update response metadata without moving attempt/success times or deadlines.
     const state={...previous,pagination};this.pollStates.set(channel,state);this.event('monitor_status',state);
   }
+  hasTalk(){return [...this.allowed.values()].some(c=>c.kind!=='openchat');}
   async warmNames(senders){
     if(!this.active||!this.driver.warmTalk||!senders.size)return;
     // 留一批待查的識別碼即可。名稱可於讀取時補上，封存與下一輪同步都不等待查詢。
@@ -115,12 +117,35 @@ export class LiveMonitor {
     if(!(typeof revision==='bigint'||Number.isSafeInteger(revision))||revision<0)throw new Error('revision_unavailable');
     return revision;
   }
+  async probeTalk(lastAttemptAt){
+    const poll=this.waitingTalk,state=this.pollStates.get('talk'),now=Date.now();
+    // 僅在本輪仍等待上游時觀測一次。不能替代 410 的重新確認，也不能取消原請求。
+    if(!this.active||!poll||poll.probe||state?.status!=='polling'||state.error||!state.ready||
+      state.lastAttemptAt!==lastAttemptAt||!this.hasTalk()||
+      !(now-Date.parse(state.lastSuccessAt)>this.refreshIntervalMs+MONITOR_STALE_AFTER_MS))return null;
+    const start=performance.now(),budget=Math.min(5000,Date.parse(state.pollDeadlineAt)-now,TALK_POLL_TIMEOUT_MS-(start-poll.startedAt));
+    if(!(budget>0))return null;
+    const control=poll.probe=new AbortController(),{signal}=control;
+    const timer=setTimeout(()=>control.abort(new DOMException('Probe expired','TimeoutError')),Math.ceil(budget));
+    let outcome;
+    try{
+      // 換發憑證可能比探查久。即使底層還在等共用工作，這裡仍依自身期限結束。
+      const cancelled=new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+      const latest=BigInt(await Promise.race([this.latestRevision(signal),cancelled]));
+      outcome=latest===poll.revision?'unchanged':latest>poll.revision?'ahead':'behind';
+    }catch{outcome=signal.reason?.name==='TimeoutError'?'timeout':'unavailable';}
+    finally{clearTimeout(timer);}
+    if(!this.active||this.waitingTalk!==poll||signal.aborted&&outcome!=='timeout')return null;
+    const durationMs=Math.max(0,Math.round(performance.now()-start));
+    if(performance.now()-start>=budget)outcome='timeout';
+    poll.round.stats.probe={outcome,durationMs};
+    return poll.round.stats.probe;
+  }
   async talkLoop(){
     let cursor,baseline,retries=0,fastEmpty=0;
     const signal=this.abort.signal;
-    const hasTalk=()=>[...this.allowed.values()].some(c=>c.kind!=='openchat');
     while(this.active){
-      if(!hasTalk()){await pause(1000,signal);continue;}
+      if(!this.hasTalk()){await pause(1000,signal);continue;}
       const round=new TalkRound(this.reportTalk);
       let stage='initialize',startedAt=round.start,timeoutMs=this.driver.client.config?.timeout??30000;
       try{
@@ -132,17 +157,20 @@ export class LiveMonitor {
               const revision=await this.latestRevision(signal);
               baseline={revision,globalRev:0,individualRev:0};
             }
-            if(!this.active||!hasTalk())continue;
+            if(!this.active||!this.hasTalk())continue;
             stage='checkpoint';round.phase('baseline');await this.driver.storage.set('monitor.talk',baseline);
             cursor=baseline;baseline=null;
           }
           retries=0;
-          if(!this.active||!hasTalk())continue;
+          if(!this.active||!this.hasTalk())continue;
         }
         stage='poll';startedAt=performance.now();timeoutMs=TALK_POLL_TIMEOUT_MS;
         round.phase('waiting_upstream');
         this.status('talk','polling',undefined,false,{pollTimeoutMs:timeoutMs});
-        const response=await this.request(signal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));
+        this.waitingTalk={revision:BigInt(cursor.revision),round,startedAt};
+        let response;
+        try{response=await this.request(signal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));}
+        finally{this.waitingTalk.probe?.abort();this.waitingTalk=null;}
         round.phase('received');
         if(!response||!response.fullSyncResponse&&!response.operationResponse||response.operationResponse?.operations!=null&&!Array.isArray(response.operationResponse.operations))throw Object.assign(new Error('Invalid Talk sync response'),{name:'RequestError'});
         if(!this.active)break;

@@ -57,5 +57,10 @@ test('只有本機管理員收到當代 Talk 的八輪白名單摘要，授權�
   }
   assert.equal(hub.accounts(localActor)[0].monitor.talkDiagnostics,undefined);
   assert.equal(hub.accounts(adminActor)[0].monitor.streams.talk.lastSuccessAt,null);
+  const save=store.setSetting.bind(store);let reject=true;
+  store.setSetting=(key,value)=>{if(key==='monitorSince:'+id&&reject){reject=false;throw Error('synthetic storage failure');}return save(key,value);};
+  const polling={channel:'talk',status:'polling'};
+  events.monitor(polling,revision);assert.equal(hub.view(store.account(id)).monitor.coverageSince,null);
+  events.monitor(polling,revision);assert.ok(hub.view(store.account(id)).monitor.coverageSince);
   await hub.monitor(id,false);events.talkProgress({phase:'idle'},revision);assert.equal(diag(),undefined);
 });

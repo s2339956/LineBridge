@@ -280,3 +280,45 @@ test('the status probe reports service identity without the protected store, tun
   await (await fetch(`${base}/admin/state`,{headers:{Cookie:cookie}})).json();
   assert.ok(reads>0);assert.equal(tunnelChecks,1);assert.equal(store.audits(3000).length,audits+1);
 });
+
+test('Talk 進度探查只接受本機管理員的當輪手動請求，並行點擊不重送且不洩漏明細',async t=>{
+  const {hub,store,base,adminBase}=await localGateway(t,true);
+  const account=store.addAccount('Synthetic','line','IOSIPAD'),id=account.id;
+  store.putChat(id,{id:'synthetic-room',kind:'group',name:'Room'});store.designate(id,'synthetic-room',true);
+  store.setSetting(`monitor:${id}`,true);
+  const now=Date.now(),lastAttemptAt=new Date(now-80000).toISOString();
+  const stream={channel:'talk',status:'polling',ready:true,lastAttemptAt,lastSuccessAt:new Date(now-80250).toISOString(),pollTimeoutMs:180000,pollDeadlineAt:new Date(now+100000).toISOString()};
+  const started=Promise.withResolvers(),answer=Promise.withResolvers();let calls=0;
+  const driver={ready:true,stop(){},async probeTalk(revision,attempt){calls++;started.resolve({revision,attempt});return answer.promise;}};
+  const d={phase:'waiting_upstream',since:performance.now()-80000,recent:[]};
+  hub.runtime.set(id,{status:'connected',monitorRevision:19,monitorStreams:{talk:stream},driver,talkDiagnostics:d});
+  const path=`/admin/accounts/${id}/monitor/talk-probe`,index=await fetch(adminBase),cookie=index.headers.getSetCookie()[0].split(';')[0];
+  const headers={Cookie:cookie,Origin:adminBase,'X-Line-Bridge':'dashboard','Content-Type':'application/json'};
+  const post=(data={lastAttemptAt},h=headers,url=adminBase)=>fetch(url+path,{method:'POST',headers:h,body:JSON.stringify(data)});
+  const token=hub.createToken({name:'Synthetic',days:1,grants:[{accountId:id,read:true,send:false}]}).token;
+  const auth={Authorization:'Bearer '+token,'Content-Type':'application/json'};
+  assert.ok([401,403,404].includes((await post(undefined,auth,base)).status));
+  assert.equal((await post(undefined,auth)).status,401);
+  assert.equal((await post(undefined,{...headers,Origin:'https://other.invalid'})).status,403);
+  assert.equal((await post(undefined,{...headers,'X-Line-Bridge':''})).status,403);
+  assert.equal((await post({lastAttemptAt,revision:9})).status,400);
+  assert.equal((await post({lastAttemptAt:new Date(0).toISOString()})).status,409);
+  const state=()=>fetch(adminBase+'/admin/state',{headers}).then(r=>r.json()).then(s=>s.accounts[0].monitor);
+  const initial=await state();assert.equal(initial.health,'stale');assert.equal(initial.talkDiagnostics.probeAvailable,true);
+  assert.equal(calls,0);
+  for(const phase of ['checkpoint','idle_confirm','retrying','decrypt','capture']){
+    d.phase=phase;assert.equal((await post()).status,409);
+  }
+  d.phase='waiting_upstream';
+  const first=post();
+  try{
+    assert.deepEqual(await Promise.race([started.promise,first.then(r=>r.status)]),{revision:19,attempt:lastAttemptAt});
+    assert.equal((await post()).status,409);assert.equal(calls,1);
+    const body=await (await fetch(base+'/api/v1/accounts',{headers:auth})).text();
+    assert.doesNotMatch(body,/talkDiagnostics|probeAvailable|checking|waiting_upstream/);
+  }finally{answer.resolve({outcome:'ahead',durationMs:30,revision:9,extra:'synthetic-private'});}
+  assert.deepEqual(await (await first).json(),{outcome:'ahead',durationMs:30});
+  const after=await state();assert.equal(after.talkDiagnostics.probeAvailable,false);
+  assert.deepEqual(after.streams.talk,initial.streams.talk);assert.equal(after.health,'stale');
+  assert.equal((await post()).status,409);assert.equal(calls,1);
+});

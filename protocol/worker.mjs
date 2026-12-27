@@ -91,7 +91,12 @@ async function handle(request){
               writes.set(ackId,{resolve:()=>{clearTimeout(timer);resolve();},reject:()=>{clearTimeout(timer);reject(new Error('capture_failed'));}});
               emit({type:'capture',id:ackId,accountId,chatId,message});
             });
-          },{onTalkProgress:value=>notify('talk_progress',value),refreshIntervalMs:params.refreshIntervalMs,diagnostics:process.env.LINE_BRIDGE_MONITOR_DIAGNOSTICS==='1'});monitor.update(params.chats ?? []);monitors.set(accountId,monitor);result={ok:true};break;
+          },{onTalkProgress:value=>notify('talk_progress',value),refreshIntervalMs:params.refreshIntervalMs,diagnostics:process.env.LINE_BRIDGE_MONITOR_DIAGNOSTICS==='1'});monitor.monitorRevision=params.monitorRevision;monitor.update(params.chats ?? []);monitors.set(accountId,monitor);result={ok:true};break;
+        }
+        case 'monitor_talk_probe':{
+          const monitor=monitors.get(accountId);
+          result=monitor&&sessions.get(driver)===params.session&&monitor.monitorRevision===params.monitorRevision?await monitor.probeTalk(params.lastAttemptAt):null;
+          break;
         }
         case 'monitor_update':monitors.get(accountId)?.update(params.chats ?? []);result={ok:true};break;
         case 'monitor_interval':monitors.get(accountId)?.setRefreshInterval(params.refreshIntervalMs);result={ok:true};break;

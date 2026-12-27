@@ -22,3 +22,11 @@ test('empty dashboards have honest zero graphics and escape account names',()=>{
   state.accounts=[{id:'a',label:'<img src=x onerror=alert(1)>',status:'disconnected',designatedChats:0}];state.chatCounts.a=0;
   const safe=dashboardMarkup(state,escape);assert.doesNotMatch(safe,/<img/);assert.match(safe,/&lt;img/);
 });
+
+test('stale Talk health is never rendered as a green running badge',()=>{
+  const state=empty();
+  state.accounts=[{id:'a',label:'A',status:'connected',designatedChats:1,monitor:{enabled:true,health:'stale',status:'polling',staleAfterMs:75000,streams:{talk:{channel:'talk',health:'stale',status:'polling'}}}}];
+  const html=dashboardMarkup(state,escape);
+  assert.match(html,/超過 75 秒未成功接收/);
+  assert.doesNotMatch(html,/badge good[^>]*>執行中/);
+});

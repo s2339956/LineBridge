@@ -457,6 +457,15 @@ body:has(dialog[open]){overflow:hidden}
 .feed-detail:empty{display:none}
 .streams{display:flex;flex-wrap:wrap;gap:6px}
 .stream{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 10px;border-radius:999px;background:var(--surface-2);color:var(--text-2);font-size:12px;font-weight:550;white-space:nowrap;cursor:default}
+.streams .stream{height:auto;min-height:26px;white-space:normal;overflow-wrap:anywhere}
+.talk-diagnostics{flex:1 1 100%;min-width:0;overflow-wrap:anywhere;margin-top:8px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);color:var(--text-2);font-size:12px}
+.talk-diagnostics summary{padding:8px 10px;cursor:pointer;font-weight:600}
+.talk-diagnostics-body{padding:0 10px 10px;line-height:1.5}
+.talk-diagnostics-body p{margin:0 0 5px}
+.talk-diagnostics-body ol{display:grid;gap:4px;margin:7px 0 0;padding-left:20px}
+.talk-diagnostics-body li{padding-left:2px}
+.talk-diagnostics-body li span{font-weight:600;margin-right:6px}
+.talk-diagnostics-body li small{color:var(--text-3)}
 .interval{display:flex;align-items:center;gap:6px;margin-left:auto;color:var(--text-3);font-size:12.5px}
 .interval+.interval{margin-left:0}
 .interval input{width:64px;height:30px;padding:0 6px;border-radius:8px;text-align:center;font-size:13px}
