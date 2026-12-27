@@ -10,6 +10,7 @@ import { fail, HubError, SendRejectedError, publicError, asHubError, invalid } f
 import {initializeSearch,searchInput,searchTime,searchArchive,normalizeText} from './search.mjs';
 import {ACCOUNT_CHECK_TIMEOUT_MS,ACCOUNT_CHECK_INTERVAL_MS,accountDiagnostic,accountRetryDelay} from './account-health.mjs';
 import {refreshIntervalSeconds,automaticDiscoveryDelayMs,MIN_REFRESH_INTERVAL_SECONDS,MAX_REFRESH_INTERVAL_SECONDS,MAX_RETENTION_DAYS,RETENTION_CLEANUP_INTERVAL_MS,retentionDays,retentionCutoff} from './monitor-policy.mjs';
+import {recordTalkProgress,talkDiagnostics} from './talk-diagnostics.mjs';
 import {DebugLogging} from './debug-logging.mjs';
 import {validateFlex,assertFlexTransport} from './flex.mjs';
 import {imageResult,audioResult,archivedMedia} from './media.mjs';
@@ -110,6 +111,8 @@ export class Hub {
     const active=this.actor(actor);
     return this.store.accounts().filter(a=>active.admin || active.grants.some(g=>g.accountId===a.id)).map(a=>{
       const grant=active.grants?.find(g=>g.accountId===a.id),view=this.view(a,grant?.chatIds);
+      const runtime=this.runtime.get(a.id);
+      if(active.admin&&runtime?.status==='connected'&&view.monitor.enabled&&view.monitor.streams.talk&&runtime.talkDiagnostics)view.monitor.talkDiagnostics=talkDiagnostics(runtime.talkDiagnostics);
       // Archive statistics are read data: a send-only grant sees reception health only.
       if(grant&&!grant.read){const {storedMessages,unreadableMessages,lastSequence,lastMessage,rooms,...monitor}=view.monitor;view.monitor=monitor;}
       return {...view,...(!active.admin?{permissions:grant}:{})};
@@ -202,6 +205,9 @@ export class Hub {
       qr:url=>{if(this.runtime.get(id)===r) {void QRCode.toDataURL(url,{width:240,margin:2}).then(image=>{if(this.runtime.get(id)===r)r.qr=image;}).catch(()=>{if(this.runtime.get(id)===r){r.status='error';r.error='qr_render_failed';}});}},
       pin:pin=>{if(this.runtime.get(id)===r) r.pin=pin;},
       fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';this.cancelHealth(r);r.status='error';r.error=error;if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
+      talkProgress:(value,revision)=>{
+        if(this.runtime.get(id)===r&&!this.stopping&&revision===r.monitorRevision)recordTalkProgress(r,value);
+      },
       monitor:(stream,revision)=>{
         if(this.runtime.get(id)!==r||this.stopping||revision!==r.monitorRevision)return;
         // worker 的第一個 Talk polling 一定在基準 ACK 之後。舊監聽器的回報不可代替新的一輪。
@@ -258,7 +264,7 @@ export class Hub {
     const revision=previousRevision+1;this.store.setSetting(`monitorRevision:${id}`,revision);
     const r=this.runtime.get(id);
     if(r){
-      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;
+      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;r.talkDiagnostics=null;
       r.monitorStreams=enabled&&account.kind==='demo'?{demo:{channel:'demo',status:'running'}}:{};
     }
     // false marks a start not yet confirmed; coverage begins when the receiver really starts, possibly at a later reconnect. Written first, so an interrupted enable cannot revive an old time.

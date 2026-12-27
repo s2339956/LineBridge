@@ -13,7 +13,8 @@ export function guardRpcTransport(client,{driverSignal,receiverSignal=()=>undefi
   // reference, GC during a body read drops the link and the deadline never fires.
   const active=new Set();
   request.requestCore=function(...args){
-    const path=args[0],started=Date.now(),state={metadata:{
+    // RPC 失敗耗時不可受系統 wall clock 跳動影響，否則 idle 判定會誤認短請求。
+    const path=args[0],started=performance.now(),state={metadata:{
       endpointClass:path==='/SYNC4'?'talk_sync':['/S3','/S4'].includes(path)?'talk':['/SQ1','/SQS1'].includes(path)?'square':'other',
       rpcTransport:'plain',networkTransport,
       rpcTimeoutMs:args[8]??client.config.timeout,rpcTimeoutSource:args[8]===undefined?'sdk_default':'request'
@@ -30,7 +31,7 @@ export function guardRpcTransport(client,{driverSignal,receiverSignal=()=>undefi
           else if(['TimeoutError','AbortError'].includes(error?.name))meta.timeoutOrigin='unknown';
         }
         if(meta.responseParse==='invalid_thrift'||meta.responseParse==='invalid_legy')error=new Error('LINE response could not be decoded');
-        if(error&&typeof error==='object'&&!diagnostics.has(error))diagnostics.set(error,rpcMetadata({...meta,rpcDurationMs:Math.max(0,Date.now()-started)}));
+        if(error&&typeof error==='object'&&!diagnostics.has(error))diagnostics.set(error,rpcMetadata({...meta,rpcDurationMs:Math.max(0,performance.now()-started)}));
         throw error;
       }finally{active.delete(state);state.cleanup?.();}
     });

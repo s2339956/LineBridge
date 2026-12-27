@@ -100,6 +100,26 @@ test('real LEGY inner 410/429/503 behind outer 200 cannot ACK Talk and enforce R
   }
 });
 
+test('failed RPC duration ignores wall-clock jumps',async t=>{
+  // 刻意分別推進 wall clock 與單調時鐘，確保診斷耗時只採後者。
+  const start=Date.parse('2026-10-07T00:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:start});
+  let monotonic=1000;
+  t.mock.method(performance,'now',()=>monotonic);
+  for(const wallDelta of [600000,-600000]){
+    t.mock.timers.setTime(start);monotonic=1000;
+    const d=driver(t,async()=>{
+      t.mock.timers.setTime(start+wallDelta);monotonic+=37;
+      return new Response(null,{status:410});
+    });
+    await assert.rejects(d.client.talk.sync({revision:1,timeout:1000}),error=>{
+      assert.equal(rpcDiagnostic(error).rpcDurationMs,37);
+      assert.equal(rpcDiagnostic(error).httpStatus,410);
+      return true;
+    });
+  }
+});
+
 test('documented upstream limitation: a refreshed Talk RPC falls back to the SDK 30-second timeout',async t=>{
   let calls=0,refreshes=0;
   const d=driver(t,async()=>new Response(++calls===1
@@ -137,9 +157,11 @@ test('actual LEGY receiver cancellation is isolated from concurrent plain profil
 test('110-second empty HTTP 410 preserves the 180-second budget without inferring idle success or timeout',async t=>{
   const now=Date.parse('2026-10-07T00:00:00Z'),secret='SYNTHETIC_PRIVATE_SENTINEL';
   t.mock.timers.enable({apis:['Date'],now});
+  let monotonic=0;
+  t.mock.method(performance,'now',()=>monotonic);
   for(const encrypted of [false,true]){
-    t.mock.timers.setTime(now);
-    const d=driver(t,async()=>{t.mock.timers.setTime(now+110000);return new Response(null,{status:410,headers:{'retry-after':'12','x-line-next-access':secret,'x-secret':secret}});},encrypted);
+    t.mock.timers.setTime(now);monotonic=0;
+    const d=driver(t,async()=>{t.mock.timers.setTime(now+110000);monotonic+=110000;return new Response(null,{status:410,headers:{'retry-after':'12','x-line-next-access':secret,'x-secret':secret}});},encrypted);
     let rotations=0;d.client.on('update:authtoken',()=>rotations++);
     await assert.rejects(d.client.talk.sync({revision:1,timeout:180000}),error=>{
       const safe=pollDiagnostic(error,'poll',110000,180000,2000);

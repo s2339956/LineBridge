@@ -3,6 +3,7 @@ import timers from 'node:timers/promises';
 import {TALK_POLL_TIMEOUT_MS,DEFAULT_REFRESH_INTERVAL_SECONDS,TALK_REARM_MS,TALK_IDLE_EXPIRY_MIN_MS,talkRearmDelayMs,monitorRetryMs} from '../server/monitor-policy.mjs';
 import {rpcDiagnostic} from '../server/rpc-transport.mjs';
 import {accountDiagnostic} from '../server/account-health.mjs';
+import {TalkRound} from './talk-progress.mjs';
 import {SquareSync} from './square-sync.mjs';
 export {SQUARE_BASELINE_PAGE_DELAY_MS,SQUARE_BASELINE_MAX_PAGES,SQUARE_BASELINE_BURST_MS} from './square-sync.mjs';
 
@@ -50,7 +51,7 @@ export function transientDecryptError(error){
 // Bounded polling avoids the library's unhandled push-loop failures. There are
 // no read receipts or send calls in this listener. Cursors advance after durable ACK.
 export class LiveMonitor {
-  constructor(driver,event,capture,{refreshIntervalMs=DEFAULT_REFRESH_INTERVAL_SECONDS*1000,talkRearmMs=TALK_REARM_MS,diagnostics=false,random=Math.random,pollJitter=Math.random}={}){this.driver=driver;this.event=event;this.capture=capture;this.diagnostics=diagnostics;this.random=random;this.pollJitter=pollJitter;this.talkRearmMs=talkRearmMs;this.active=true;this.abort=new AbortController();this.intervalChanged=new AbortController();this.refreshIntervalMs=refreshIntervalMs;this.allowed=new Map();this.rooms=new Map();this.pollStates=new Map();this.square=new SquareSync(this);this.talkTask=this.talkLoop();}
+  constructor(driver,event,capture,{refreshIntervalMs=DEFAULT_REFRESH_INTERVAL_SECONDS*1000,talkRearmMs=TALK_REARM_MS,diagnostics=false,onTalkProgress=()=>{},random=Math.random,pollJitter=Math.random}={}){this.driver=driver;this.event=event;this.reportTalk=value=>{if(this.active)onTalkProgress(value);};this.capture=capture;this.diagnostics=diagnostics;this.random=random;this.pollJitter=pollJitter;this.talkRearmMs=talkRearmMs;this.active=true;this.abort=new AbortController();this.intervalChanged=new AbortController();this.refreshIntervalMs=refreshIntervalMs;this.allowed=new Map();this.rooms=new Map();this.pollStates=new Map();this.square=new SquareSync(this);this.talkTask=this.talkLoop();}
   setRefreshInterval(ms){this.refreshIntervalMs=ms;this.intervalChanged.abort();this.intervalChanged=new AbortController();}
   async waitForNextPoll(signal,{jitter=false}={}){
     const since=Date.now(),factor=jitter?0.8+0.4*this.pollJitter():1;
@@ -92,41 +93,49 @@ export class LiveMonitor {
     // Update response metadata without moving attempt/success times or deadlines.
     const state={...previous,pagination};this.pollStates.set(channel,state);this.event('monitor_status',state);
   }
+  async latestRevision(signal){
+    const revision=await this.request(signal,()=>this.driver.client.request.request([],'getLastOpRevision',4,false,'/S4'));
+    if(!(typeof revision==='bigint'||Number.isSafeInteger(revision))||revision<0)throw new Error('revision_unavailable');
+    return revision;
+  }
   async talkLoop(){
     let cursor,baseline,retries=0,fastEmpty=0;
     const signal=this.abort.signal;
     const hasTalk=()=>[...this.allowed.values()].some(c=>c.kind!=='openchat');
     while(this.active){
       if(!hasTalk()){await pause(1000,signal);continue;}
-      let stage='initialize',startedAt=Date.now(),timeoutMs=this.driver.client.config?.timeout??30000;
+      const round=new TalkRound(this.reportTalk);
+      let stage='initialize',startedAt=round.start,timeoutMs=this.driver.client.config?.timeout??30000;
       try{
         // 初始起點也要等父程序持久化。寫入失敗只重試原值，不重查最新進度而跳過中間事件。
         if(!cursor){
           if(!baseline)cursor=await this.driver.storage.get('monitor.talk');
           if(!cursor){
             if(!baseline){
-              const revision=await this.request(signal,()=>this.driver.client.request.request([],'getLastOpRevision',4,false,'/S4'));
-              if(!(typeof revision==='bigint'||Number.isSafeInteger(revision))||revision<0)throw new Error('revision_unavailable');
+              const revision=await this.latestRevision(signal);
               baseline={revision,globalRev:0,individualRev:0};
             }
             if(!this.active||!hasTalk())continue;
-            stage='checkpoint';await this.driver.storage.set('monitor.talk',baseline);
+            stage='checkpoint';round.phase('baseline');await this.driver.storage.set('monitor.talk',baseline);
             cursor=baseline;baseline=null;
           }
           retries=0;
           if(!this.active||!hasTalk())continue;
         }
-        stage='poll';startedAt=Date.now();timeoutMs=TALK_POLL_TIMEOUT_MS;
+        stage='poll';startedAt=performance.now();timeoutMs=TALK_POLL_TIMEOUT_MS;
+        round.phase('waiting_upstream');
         this.status('talk','polling',undefined,false,{pollTimeoutMs:timeoutMs});
         const response=await this.request(signal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));
+        round.phase('received');
         if(!response||!response.fullSyncResponse&&!response.operationResponse||response.operationResponse?.operations!=null&&!Array.isArray(response.operationResponse.operations))throw Object.assign(new Error('Invalid Talk sync response'),{name:'RequestError'});
         if(!this.active)break;
+        round.stats.empty=!response.fullSyncResponse&&!response.operationResponse?.operations?.length;
         for(const operation of response.operationResponse?.operations ?? []){
           if(!['SEND_MESSAGE','RECEIVE_MESSAGE',25,26].includes(operation.type)||!operation.message)continue;
           const raw=operation.message,chatId=talkChatId(raw,this.driver.client.profile.mid);
           if(!this.active||!this.allowed.has(chatId))continue;
           let message;
-          stage='decrypt';try{message=normalizeMessage(await this.request(signal,()=>this.driver.decryptMessage?this.driver.decryptMessage(raw):this.driver.client.e2ee.decryptE2EEMessage(raw)));if(this.decryptRetry?.id===String(raw.id))this.decryptRetry=null;}
+          stage='decrypt';round.phase('decrypt');try{message=normalizeMessage(await this.request(signal,()=>this.driver.decryptMessage?this.driver.decryptMessage(raw):this.driver.client.e2ee.decryptE2EEMessage(raw)));if(this.decryptRetry?.id===String(raw.id))this.decryptRetry=null;}
           catch(error){
             // A transient key lookup or storage ACK failure retries this batch from
             // the durable cursor. Only a permanent failure, or the third consecutive
@@ -137,40 +146,45 @@ export class LiveMonitor {
           }
           if(this.active&&this.allowed.has(chatId)&&message.id){
             stage='resolve_names';if(this.driver.resolveMessageNames)[message]=await this.request(signal,()=>this.driver.resolveMessageNames(this.allowed.get(chatId),[message]));
-            stage='capture';if(this.active&&this.allowed.has(chatId))await this.capture(chatId,message);
+            stage='capture';round.phase('capture');
+            if(this.active&&this.allowed.has(chatId)){await this.capture(chatId,message);round.captured(message.timestamp);}
           }
         }
         if(!this.active)break;
-        stage='checkpoint';const full=response.fullSyncResponse;
+        stage='checkpoint';round.phase('checkpoint');const full=response.fullSyncResponse;
         // 只要已確認起點，首輪也可能跳號。缺口必須早於新游標寫入。
         if(full&&!(full.nextRevision!=null&&BigInt(full.nextRevision)<=BigInt(cursor.revision)))await this.driver.storage.set('gap.talk',{at:new Date().toISOString()});
-        const next=nextTalkCursor(cursor,response);await this.driver.storage.set('monitor.talk',next);cursor=next;
+        const next=nextTalkCursor(cursor,response),advanced=BigInt(next.revision)>BigInt(cursor.revision);
+        await this.driver.storage.set('monitor.talk',next);cursor=next;
+        round.finish('success',advanced);
         this.status('talk','running',undefined,true);retries=0;
-        fastEmpty=!response.fullSyncResponse&&response.operationResponse?.operations?.length===0&&Date.now()-startedAt<1000?fastEmpty+1:0;
+        fastEmpty=!response.fullSyncResponse&&response.operationResponse?.operations?.length===0&&performance.now()-startedAt<1000?fastEmpty+1:0;
         await pause(Math.max(this.talkRearmMs,talkRearmDelayMs(fastEmpty)),signal);
       }catch(failure){
         if(!this.active)break;fastEmpty=0;let error=failure;
-        if(stage==='poll'&&await this.idleExpiry(error,cursor,Date.now()-startedAt,signal)){
+        if(stage==='poll'&&await this.idleExpiry(error,cursor,signal,round)){
           // Same outcome as an empty poll: nothing to capture, cursor durably saved.
           try{
-            stage='checkpoint';await this.driver.storage.set('monitor.talk',cursor);
+            stage='checkpoint';round.phase('checkpoint');await this.driver.storage.set('monitor.talk',cursor);
+            round.finish('idle');
             this.status('talk','running',undefined,true,{idleExpiry:true});retries=0;
             await pause(Math.max(this.talkRearmMs,rpcDiagnostic(failure).retryAfterMs??0),signal);continue;
           }catch(checkpointError){if(!this.active)break;error=checkpointError;}
         }
-        const retryInMs=this.retryDelay(retries++,error);this.status('talk','retrying','monitor_poll_failed',false,{diagnostic:pollDiagnostic(error,stage,Date.now()-startedAt,timeoutMs,retryInMs)});await pause(retryInMs,signal);
+        round.finish('failed');
+        const retryInMs=this.retryDelay(retries++,error);this.status('talk','retrying','monitor_poll_failed',false,{diagnostic:pollDiagnostic(error,stage,Math.max(0,Math.floor(performance.now()-startedAt)),timeoutMs,retryInMs)});await pause(retryInMs,signal);
       }
     }
   }
-  // An empty HTTP 410 that ends a held Talk poll is LINE expiring an idle long
-  // poll, but only if LINE's latest operation revision confirms nothing newer
-  // than this cursor exists. Otherwise it remains a visible poll failure.
-  async idleExpiry(error,cursor,elapsedMs,signal){
+  // 只看實際回傳 410 的 RPC。共用權杖刷新耗時、上游倒退或無法確認均不能當作成功。
+  async idleExpiry(error,cursor,signal,round){
     const meta=rpcDiagnostic(error);
-    if(meta.endpointClass!=='talk_sync'||meta.httpStatus!==410||meta.responseEmpty!==true||meta.responseParse||elapsedMs<TALK_IDLE_EXPIRY_MIN_MS||!this.active)return false;
+    if(meta.endpointClass!=='talk_sync'||meta.httpStatus!==410||meta.responseEmpty!==true||meta.responseParse||meta.timeoutOrigin||!(meta.rpcDurationMs>=TALK_IDLE_EXPIRY_MIN_MS)||!this.active||signal.aborted)return false;
+    round.phase('idle_confirm');round.stats.empty=true;round.stats.revisionCheck='unavailable';
     try{
-      const latest=await this.request(signal,()=>this.driver.client.request.request([],'getLastOpRevision',4,false,'/S4'));
-      return this.active&&['number','bigint'].includes(typeof latest)&&BigInt(latest)<=BigInt(cursor.revision);
+      const latest=BigInt(await this.latestRevision(signal)),saved=BigInt(cursor.revision);
+      round.stats.revisionCheck=latest===saved?'unchanged':latest>saved?'ahead':'behind';
+      return this.active&&!signal.aborted&&latest===saved;
     }catch{return false;}
   }
 }

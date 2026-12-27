@@ -84,13 +84,14 @@ async function handle(request){
           if(closing)throw new HubError(503,'service_stopping','The LINE worker is draining.');
           if(params.reset)for(const key of Object.keys(driver.storage.getAll()))if(key.startsWith('monitor.'))await driver.storage.delete(key);
           if(closing)throw new HubError(503,'service_stopping','The LINE worker is draining.');
-          const monitor=new LiveMonitor(driver,(event,value)=>emit({type:'event',accountId,event,value,monitorRevision:params.monitorRevision}),async(chatId,message)=>{
+          const notify=(event,value)=>emit({type:'event',accountId,event,value,monitorRevision:params.monitorRevision});
+          const monitor=new LiveMonitor(driver,notify,async(chatId,message)=>{
             const ackId=randomUUID();await new Promise((resolve,reject)=>{
               const timer=setTimeout(()=>{writes.delete(ackId);reject(new Error('capture_failed'));},10000);
               writes.set(ackId,{resolve:()=>{clearTimeout(timer);resolve();},reject:()=>{clearTimeout(timer);reject(new Error('capture_failed'));}});
               emit({type:'capture',id:ackId,accountId,chatId,message});
             });
-          },{refreshIntervalMs:params.refreshIntervalMs,diagnostics:process.env.LINE_BRIDGE_MONITOR_DIAGNOSTICS==='1'});monitor.update(params.chats ?? []);monitors.set(accountId,monitor);result={ok:true};break;
+          },{onTalkProgress:value=>notify('talk_progress',value),refreshIntervalMs:params.refreshIntervalMs,diagnostics:process.env.LINE_BRIDGE_MONITOR_DIAGNOSTICS==='1'});monitor.update(params.chats ?? []);monitors.set(accountId,monitor);result={ok:true};break;
         }
         case 'monitor_update':monitors.get(accountId)?.update(params.chats ?? []);result={ok:true};break;
         case 'monitor_interval':monitors.get(accountId)?.setRefreshInterval(params.refreshIntervalMs);result={ok:true};break;

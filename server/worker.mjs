@@ -58,7 +58,10 @@ export class ProtocolWorker {
       if(['send','send_flex'].includes(request?.method)&&request.beforeDispatch){try{request.beforeDispatch();ok=true;}catch{}}
       this.write({type:'authorize_send_ack',id:message.id,ok});
     }else if(message.type==='event'){
-      const emit=this.events.get(message.accountId);if(message.event==='monitor_status')emit?.monitor?.(message.value,message.monitorRevision);else emit?.[message.event]?.(message.value);
+      const emit=this.events.get(message.accountId);
+      if(message.event==='monitor_status')emit?.monitor?.(message.value,message.monitorRevision);
+      else if(message.event==='talk_progress')emit?.talkProgress?.(message.value,message.monitorRevision);
+      else if(['qr','pin','fault'].includes(message.event))emit?.[message.event]?.(message.value);
     }else if(message.type==='storage'||message.type==='capture'){
       let ok=false;
       try{

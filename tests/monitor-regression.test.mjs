@@ -9,7 +9,7 @@ import {LineDriver} from '../server/drivers.mjs';
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const empty={operationResponse:{operations:[]}};
-function clock(t){t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-03T00:00:00Z')});}
+function clock(t){t.mock.method(performance,'now',()=>Date.now());t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-03T00:00:00Z')});}
 function fixture(t,driver,chats=[{id:'chosen',kind:'group'}],capture=()=>{}){
   const states=[],monitor=new LiveMonitor(driver,(_event,state)=>states.push(state),capture,{refreshIntervalMs:500});
   monitor.update(chats);
