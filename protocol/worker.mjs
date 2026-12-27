@@ -84,7 +84,7 @@ async function handle(request){
           if(closing)throw new HubError(503,'service_stopping','The LINE worker is draining.');
           if(params.reset)for(const key of Object.keys(driver.storage.getAll()))if(key.startsWith('monitor.'))await driver.storage.delete(key);
           if(closing)throw new HubError(503,'service_stopping','The LINE worker is draining.');
-          const monitor=new LiveMonitor(driver,(event,value)=>emit({type:'event',accountId,event,value}),async(chatId,message)=>{
+          const monitor=new LiveMonitor(driver,(event,value)=>emit({type:'event',accountId,event,value,monitorRevision:params.monitorRevision}),async(chatId,message)=>{
             const ackId=randomUUID();await new Promise((resolve,reject)=>{
               const timer=setTimeout(()=>{writes.delete(ackId);reject(new Error('capture_failed'));},10000);
               writes.set(ackId,{resolve:()=>{clearTimeout(timer);resolve();},reject:()=>{clearTimeout(timer);reject(new Error('capture_failed'));}});

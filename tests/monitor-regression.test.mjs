@@ -147,7 +147,7 @@ test('interval-aware freshness, pending deadlines, sticky failure, and EVERY str
   delete streams.talk.pollDeadlineAt;for(const invalid of [null,'not-a-date',new Date(Date.now()+1).toISOString()]){streams.talk.lastSuccessAt=invalid;assert.equal(monitorStatus(store,account.id,streams).health,'waiting');}
 });
 
-test('a full sync on an established or previously attempted cursor writes a gap marker before the cursor advances; a first attempt or a covered one does not',async t=>{
+test('a full sync beyond the durable baseline records a gap first, including on the first poll',async t=>{
   clock(t);
   const run=async(stored,responses)=>{
     const saved=[],polls=[];
@@ -159,7 +159,50 @@ test('a full sync on an established or previously attempted cursor writes a gap 
   const full=revision=>({fullSyncResponse:{nextRevision:revision}});
   let saved=await run({revision:1n},[full(9n)]);
   assert.deepEqual(saved.map(s=>s[0]),['gap.talk','monitor.talk']);assert.deepEqual(Object.keys(saved[0][1]),['at']);assert.equal(saved[1][1].revision,9n);
-  saved=await run(undefined,[full(9n)]);assert.deepEqual(saved.map(s=>s[0]),['monitor.talk']);
+  saved=await run(undefined,[full(9n)]);assert.deepEqual(saved.map(([key,value])=>[key,value.revision]),[['monitor.talk',5],['gap.talk',undefined],['monitor.talk',9n]]);
+  saved=await run(undefined,[full(5n)]);assert.deepEqual(saved.map(s=>s[0]),['monitor.talk','monitor.talk']);
   saved=await run({revision:5n},[full(5n)]);assert.deepEqual(saved.map(s=>s[0]),['monitor.talk']);
-  saved=await run(undefined,[Object.assign(new Error('x'),{name:'TimeoutError'}),full(9n)]);assert.deepEqual(saved.map(s=>s[0]),['gap.talk','monitor.talk']);
+  saved=await run(undefined,[Object.assign(new Error('x'),{name:'TimeoutError'}),full(9n)]);assert.deepEqual(saved.map(s=>s[0]),['monitor.talk','gap.talk','monitor.talk']);assert.equal(saved[0][1].revision,5);
+});
+
+test('baseline and gap writes have independent retry budgets and a refused gap cannot advance the cursor',async t=>{
+  clock(t);
+  let lookups=0,gaps=0;
+  const writes=[],polls=[];
+  const driver={
+    storage:{get:async()=>undefined,set:async(key,value)=>{
+      writes.push([key,value.revision]);
+      if(writes.length===1||key==='gap.talk'&&++gaps===1)throw Error('synthetic storage error');
+    }},
+    client:{request:{request:async()=>{lookups++;return 5n;}},talk:{sync:async({revision})=>{
+      polls.push(revision);return {fullSyncResponse:{nextRevision:9n}};
+    }}}
+  };
+  const {monitor,states}=fixture(t,driver);
+  t.mock.timers.tick(1000);await flush();
+  assert.deepEqual(polls,[]);assert.equal(states.at(-1).lastFailure.retryInMs,2000);
+  t.mock.timers.tick(2000);await flush();
+  assert.equal(lookups,1);assert.deepEqual(polls,[5n]);assert.equal(states.at(-1).lastSuccessAt,null);
+  assert.equal(states.at(-1).lastFailure.retryInMs,2000);
+  assert.deepEqual(writes,[['monitor.talk',5n],['monitor.talk',5n],['gap.talk',undefined]]);
+  t.mock.timers.tick(2000);await flush();
+  assert.deepEqual(polls,[5n,5n]);assert.deepEqual(writes.slice(-2),[['gap.talk',undefined],['monitor.talk',9n]]);
+  assert.equal(states.at(-1).status,'running');monitor.stop();
+});
+
+test('a restart during the first sync resumes the acknowledged baseline even if LINE has advanced',async t=>{
+  clock(t);
+  const gate=Promise.withResolvers(),calls=[],received=[];let latest=5n,stored;
+  const driver={storage:{get:async()=>stored,set:async(k,v)=>{if(k==='monitor.talk')stored=v;}},
+    decryptMessage:async raw=>raw,client:{profile:{mid:'self'},request:{request:async()=>latest},
+    talk:{sync:async({revision})=>{
+      calls.push(revision);if(calls.length===1)await gate.promise;
+      return {operationResponse:{operations:revision<latest?[{type:26,revision:latest,message:{from:'peer',to:'chosen',id:'late'}}]:[]}};
+    }}}};
+  const start=()=>fixture(t,driver,undefined,async(_id,m)=>received.push(m.id)).monitor;
+  const first=start();t.mock.timers.tick(1000);await flush();
+  latest=6n;first.stop();gate.resolve();await first.done();
+  assert.deepEqual(received,[]);assert.equal(stored.revision,5n);
+  const second=start();t.mock.timers.tick(1000);await flush();
+  assert.deepEqual(calls,[5n,5n]);assert.deepEqual(received,['late']);assert.equal(stored.revision,6n);second.stop();
 });

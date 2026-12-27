@@ -202,7 +202,14 @@ export class Hub {
       qr:url=>{if(this.runtime.get(id)===r) {void QRCode.toDataURL(url,{width:240,margin:2}).then(image=>{if(this.runtime.get(id)===r)r.qr=image;}).catch(()=>{if(this.runtime.get(id)===r){r.status='error';r.error='qr_render_failed';}});}},
       pin:pin=>{if(this.runtime.get(id)===r) r.pin=pin;},
       fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';this.cancelHealth(r);r.status='error';r.error=error;if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
-      monitor:stream=>{if(this.runtime.get(id)===r){r.monitorStreams??={};this.debug.poll(id,stream,r.monitorStreams[stream.channel]);r.monitorStreams[stream.channel]=stream;}}
+      monitor:(stream,revision)=>{
+        if(this.runtime.get(id)!==r||this.stopping||revision!==r.monitorRevision)return;
+        // worker 的第一個 Talk polling 一定在基準 ACK 之後。舊監聽器的回報不可代替新的一輪。
+        if(r.awaitingTalk&&r.status==='connected'&&stream.channel==='talk'&&stream.status==='polling'){
+          this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());r.awaitingTalk=false;
+        }
+        r.monitorStreams??={};this.debug.poll(id,stream,r.monitorStreams[stream.channel]);r.monitorStreams[stream.channel]=stream;
+      }
     });r.driver=driver;
       r.profile=await driver.login(qr);
       // A fault during login already scheduled a retry; never publish its stopped driver as connected.
@@ -251,7 +258,7 @@ export class Hub {
     const revision=previousRevision+1;this.store.setSetting(`monitorRevision:${id}`,revision);
     const r=this.runtime.get(id);
     if(r){
-      cancelReceiverUpdate(r);
+      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;
       r.monitorStreams=enabled&&account.kind==='demo'?{demo:{channel:'demo',status:'running'}}:{};
     }
     // false marks a start not yet confirmed; coverage begins when the receiver really starts, possibly at a later reconnect. Written first, so an interrupted enable cannot revive an old time.
@@ -263,8 +270,12 @@ export class Hub {
     // superseded before dispatch, and never let old failures rewrite a choice.
     const prior=this.monitorQueues.get(id),job=(prior??Promise.resolve()).catch(()=>{}).then(async()=>{
       if(this.stopping||this.runtime.get(id)!==r||r?.status!=='connected'||this.store.setting(`monitorRevision:${id}`,0)!==revision)return;
-      if(enabled)await driver.startMonitor?.(this.store.chats(id).filter(c=>c.enabled),fresh,refreshIntervalSeconds(this.store)*1000);else if(driver?.ready)await driver.stopMonitor?.();
-      if(enabled&&this.store.setting(`monitorSince:${id}`,null)===false&&this.store.setting(`monitorRevision:${id}`,0)===revision)this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());
+      if(!enabled){if(driver?.ready)await driver.stopMonitor?.();return;}
+      const chats=this.store.chats(id).filter(c=>c.enabled),pending=this.store.setting(`monitorSince:${id}`,null)===false;
+      const waitForTalk=pending&&account.kind==='line'&&chats.some(c=>c.kind!=='openchat');
+      r.awaitingTalk=waitForTalk;
+      await driver.startMonitor?.(chats,fresh,refreshIntervalSeconds(this.store)*1000,revision);
+      if(pending&&!waitForTalk&&this.runtime.get(id)===r&&r.monitorRevision===revision)this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());
     });this.monitorQueues.set(id,job);
     try{await job;}
     // Only a start refused on a live connection turns the choice off. A failed restore or a lost

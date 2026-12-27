@@ -58,7 +58,7 @@ export class ProtocolWorker {
       if(['send','send_flex'].includes(request?.method)&&request.beforeDispatch){try{request.beforeDispatch();ok=true;}catch{}}
       this.write({type:'authorize_send_ack',id:message.id,ok});
     }else if(message.type==='event'){
-      const emit=this.events.get(message.accountId);if(message.event==='monitor_status')emit?.monitor?.(message.value);else emit?.[message.event]?.(message.value);
+      const emit=this.events.get(message.accountId);if(message.event==='monitor_status')emit?.monitor?.(message.value,message.monitorRevision);else emit?.[message.event]?.(message.value);
     }else if(message.type==='storage'||message.type==='capture'){
       let ok=false;
       try{
@@ -106,7 +106,7 @@ export class ProtocolWorker {
       textCapability:chat=>call('text_capability',{chat}),
       send:(chat,text,options,beforeDispatch)=>worker.call('send',{accountId:id,chat,text,options},40000,undefined,beforeDispatch),
       resolveMessageNames:(chat,messages)=>call('resolve_names',{chat,messages}),
-      startMonitor:(chats,reset,refreshIntervalMs)=>call('monitor_start',{chats,reset,refreshIntervalMs}),
+      startMonitor:(chats,reset,refreshIntervalMs,monitorRevision)=>call('monitor_start',{chats,reset,refreshIntervalMs,monitorRevision}),
       setRefreshInterval:refreshIntervalMs=>call('monitor_interval',{refreshIntervalMs}),
       updateMonitor:chats=>call('monitor_update',{chats}),
       stopMonitor:()=>call('monitor_stop'),

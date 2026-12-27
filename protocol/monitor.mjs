@@ -93,15 +93,30 @@ export class LiveMonitor {
     const state={...previous,pagination};this.pollStates.set(channel,state);this.event('monitor_status',state);
   }
   async talkLoop(){
-    let cursor,retries=0,fastEmpty=0,fresh=false,attempted=false;
+    let cursor,baseline,retries=0,fastEmpty=0;
     const signal=this.abort.signal;
+    const hasTalk=()=>[...this.allowed.values()].some(c=>c.kind!=='openchat');
     while(this.active){
-      if(![...this.allowed.values()].some(c=>c.kind!=='openchat')){await pause(1000,signal);continue;}
+      if(!hasTalk()){await pause(1000,signal);continue;}
       let stage='initialize',startedAt=Date.now(),timeoutMs=this.driver.client.config?.timeout??30000;
       try{
-        if(!cursor){cursor=await this.driver.storage.get('monitor.talk');if(!cursor){const revision=await this.request(signal,()=>this.driver.client.request.request([],'getLastOpRevision',4,false,'/S4'));if(!['number','bigint'].includes(typeof revision))throw new Error('revision_unavailable');cursor={revision,globalRev:0,individualRev:0};fresh=true;}}
+        // 初始起點也要等父程序持久化。寫入失敗只重試原值，不重查最新進度而跳過中間事件。
+        if(!cursor){
+          if(!baseline)cursor=await this.driver.storage.get('monitor.talk');
+          if(!cursor){
+            if(!baseline){
+              const revision=await this.request(signal,()=>this.driver.client.request.request([],'getLastOpRevision',4,false,'/S4'));
+              if(!(typeof revision==='bigint'||Number.isSafeInteger(revision))||revision<0)throw new Error('revision_unavailable');
+              baseline={revision,globalRev:0,individualRev:0};
+            }
+            if(!this.active||!hasTalk())continue;
+            stage='checkpoint';await this.driver.storage.set('monitor.talk',baseline);
+            cursor=baseline;baseline=null;
+          }
+          retries=0;
+          if(!this.active||!hasTalk())continue;
+        }
         stage='poll';startedAt=Date.now();timeoutMs=TALK_POLL_TIMEOUT_MS;
-        const firstAttempt=fresh&&!attempted;attempted=true;
         this.status('talk','polling',undefined,false,{pollTimeoutMs:timeoutMs});
         const response=await this.request(signal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));
         if(!response||!response.fullSyncResponse&&!response.operationResponse||response.operationResponse?.operations!=null&&!Array.isArray(response.operationResponse.operations))throw Object.assign(new Error('Invalid Talk sync response'),{name:'RequestError'});
@@ -127,8 +142,8 @@ export class LiveMonitor {
         }
         if(!this.active)break;
         stage='checkpoint';const full=response.fullSyncResponse;
-        // A full sync jumps the cursor, so LINE may have skipped messages in between. The marker is durable before the jump; a full sync on the first poll of a brand-new cursor only moves it.
-        if(full&&!firstAttempt&&!(full.nextRevision!=null&&BigInt(full.nextRevision)<=BigInt(cursor.revision)))await this.driver.storage.set('gap.talk',{at:new Date().toISOString()});
+        // 只要已確認起點，首輪也可能跳號。缺口必須早於新游標寫入。
+        if(full&&!(full.nextRevision!=null&&BigInt(full.nextRevision)<=BigInt(cursor.revision)))await this.driver.storage.set('gap.talk',{at:new Date().toISOString()});
         const next=nextTalkCursor(cursor,response);await this.driver.storage.set('monitor.talk',next);cursor=next;
         this.status('talk','running',undefined,true);retries=0;
         fastEmpty=!response.fullSyncResponse&&response.operationResponse?.operations?.length===0&&Date.now()-startedAt<1000?fastEmpty+1:0;
