@@ -10,19 +10,16 @@ import {Vault} from '../server/vault.mjs';
 import {Hub} from '../server/hub.mjs';
 import {Tunnels} from '../server/tunnels.mjs';
 import {createApps} from '../server/app.mjs';
-import {removeClientFixture} from './client-test-utils.mjs';
+import {listenLocal,removeClientFixture} from './client-test-utils.mjs';
 import {VERSION} from '../server/version.mjs';
 
 async function fixture(t) {
+  const gateway=await listenLocal(t),port=gateway.address().port;
   const directory=await mkdtemp(join(tmpdir(),'linebridge-cli-integration-'));
   const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic test key'),hub=new Hub(store,vault);
-  const tunnels=new Tunnels(store,vault,resolve('.'),0),apps=createApps({hub,tunnels,root:resolve('.'),gatewayPort:0});
-  const server=apps.gateway.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
-  // createApps checks the gateway Host against the port it was constructed with.
-  const port=server.address().port;server.close();await new Promise(resolve=>server.once('close',resolve));
-  const gateway=createApps({hub,tunnels,root:resolve('.'),gatewayPort:port}).gateway.listen(port,'127.0.0.1');
-  await new Promise(resolve=>gateway.once('listening',resolve));
-  t.after(async()=>{hub.close();tunnels.close();gateway.closeAllConnections();await new Promise(resolve=>gateway.close(resolve));store.close();await removeClientFixture(directory);});
+  const root=resolve('.'),tunnels=new Tunnels(store,vault,root,port);
+  t.after(async()=>{hub.close();tunnels.close();store.close();await removeClientFixture(directory);});
+  gateway.on('request',createApps({hub,tunnels,root,gatewayPort:port}).gateway);
   const account=await hub.addAccount({label:'CLI synthetic sandbox',kind:'demo'});hub.designate(account.id,'demo-group',true);hub.designate(account.id,'demo-openchat',true);await hub.monitor(account.id,true);
   const other=await hub.addAccount({label:'Ungrantable synthetic sandbox',kind:'demo'});
   const writer=hub.createToken({name:'Synthetic CLI writer',grants:[{accountId:account.id,read:true,send:true}]});

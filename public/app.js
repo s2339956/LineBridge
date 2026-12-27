@@ -2,7 +2,7 @@ import {toggleChatAccess} from './chat-access.js';
 import {scopeText,saveTokenScope,shortenTokenExpiry} from './token-scope.js';
 import {createConnections,providerName} from './connections.js';
 import { prepareSendIntent } from './send-intent.js';
-import {label,errorText,coverage} from './locale.js';
+import {label as nice,errorText,coverage} from './locale.js';
 import {icon,hydrateIcons} from './icons.js';
 import {accountName,chatName,senderName} from './names.js';
 import {createWizard} from './wizard.js';
@@ -13,7 +13,6 @@ import {aiInstructionsCard,renderAiInstructions} from './ai-instructions.js';
 import {copyText,confirmButton,navIndicator} from './ui.js';
 const $=selector=>document.querySelector(selector);
 const escape=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const nice=label;
 const zone='Asia/Taipei';
 const when=value=>value?new Date(value).toLocaleString('zh-TW',{timeZone:zone,hour12:false}): '—';
 // Today shows a time, this year a date and time, older entries the year too.
@@ -153,7 +152,7 @@ async function refresh(){
       }
     }
     flushDiscoveredChats();
-    renderRefreshSettings();renderAccounts();renderLocalAccess();renderTokens();renderAudit();renderTunnel();renderMonitoring();dashboard.render();archive.render();if($('#setup-dialog').open)wizard.sync();renderAiInstructions($('#access-ai-instructions'),state,null,action);initializeStartup();
+    renderRefreshSettings();renderAccounts();renderLocalAccess();renderTokens();activity.render();connections.render();renderMonitoring();dashboard.render();archive.render();if($('#setup-dialog').open)wizard.sync();renderAiInstructions($('#access-ai-instructions'),state,null,action);initializeStartup();
     const base=state.tunnel.url || `http://127.0.0.1:${state.gateway.port}`;
     $('#mcp-url').textContent=`${base}/mcp`;$('#api-url').textContent=`${base}/openapi.json`;
     if(selectedAccount&&!state.accounts.some(a=>a.id===selectedAccount)){selectedAccount=null;selectedChat=null;chats=[];renderAccountPane();}
@@ -614,7 +613,5 @@ $('#new-token').addEventListener('click',()=>openToken());
 $('#token-form').addEventListener('submit',event=>{event.preventDefault();action(async()=>{const form=event.currentTarget,grants=[...document.querySelectorAll('[data-grant]')].map(e=>({accountId:e.dataset.grant,read:e.querySelector('[name=read]').checked,send:e.querySelector('[name=send]').checked})).filter(g=>g.read||g.send);if(!grants.length)throw new Error('請至少為一個帳號開啟讀取或傳送。');const data=await api('/tokens',{method:'POST',body:JSON.stringify({name:form.elements.name.value,days:Number(form.elements.days.value),grants})});$('#token-dialog').close();$('#token-form').reset();$('#new-secret').value=data.token;$('#secret-dialog').showModal();await refresh();});});
 $('#copy-secret').addEventListener('click',()=>action(async()=>{try{await navigator.clipboard.writeText($('#new-secret').value);}catch{$('#new-secret').select();if(!document.execCommand('copy'))throw new Error('請選取並手動複製權杖。');}confirmButton($('#copy-secret'));}));
 const activity=createActivity({getState:()=>state,api,action,toast,refresh,escape,when,short});
-function renderAudit(){activity.render();}
 const connections=createConnections({api,action,toast,refresh,escape,when,getState:()=>state});
-function renderTunnel(){connections.render();}
 await refresh();configureRefreshTimer(state?.refresh?.intervalSeconds??15);

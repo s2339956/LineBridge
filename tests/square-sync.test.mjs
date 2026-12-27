@@ -10,7 +10,6 @@ import {Vault,VaultStorage} from '../server/vault.mjs';
 import {capture as archiveCapture,monitorStatus} from '../server/inbox.mjs';
 
 const flush=async()=>{for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));};
-const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 const chat=id=>({id,kind:'openchat'});
 const message=(room,id,time=1000)=>({payload:{receiveMessage:{squareChatMid:room,squareMessage:{message:{id,from:'synthetic-member',to:room,text:`synthetic ${id}`,createdTime:time}}}}});
 const notice=(room,extra={})=>({type:'NOTIFICATION_MESSAGE',payload:{notificationMessage:{squareChatMid:room,...extra}}});
@@ -53,7 +52,7 @@ test('full or incomplete notifications hydrate only scoped rooms and preserve pe
 });
 
 test('fresh baseline and restart discard historical messages until the durable empty boundary',async t=>{
-  const ack=deferred();t.after(()=>ack.resolve());let pages=0;
+  const ack=Promise.withResolvers();t.after(()=>ack.resolve());let pages=0;
   const f=fixture(t,{ids:['a'],saved:new Map(),room:()=>({events:++pages===1?[message('a','history')]:[],syncToken:`room-${pages}`,continuationToken:'sticky'}),write:async(key,value)=>{if(key==='monitor.square:a'&&value.ready)await ack.promise;}});
   await flush();assert.deepEqual(f.durable.get('monitor.square:a'),{syncToken:'room-1',ready:false});assert.equal(f.durable.has(SQUARE_ACCOUNT_KEY),false);
   await tick(t,250);assert.equal(f.monitor.pollStates.get('a').ready,false);assert.deepEqual(f.captured,[]);
@@ -88,7 +87,7 @@ test('room and account checkpoint failures retain retry evidence and recover fro
 });
 
 test('account empty page counts as success only after durable ACK, and an actual failure stays visible',async t=>{
-  const ack=deferred();t.after(()=>ack.resolve());let second=false;
+  const ack=Promise.withResolvers();t.after(()=>ack.resolve());let second=false;
   const f=fixture(t,{ids:['a'],feed:(_o,n)=>{if(n>2)throw Error('network');return {events:[],syncToken:`feed-${n}`};},write:(key)=>{if(key===SQUARE_ACCOUNT_KEY&&second)return ack.promise;}});
   await flush();const success=f.monitor.pollStates.get('a').lastSuccessAt;second=true;await tick(t,1000);
   assert.equal(f.monitor.pollStates.get('a').lastSuccessAt,success);assert.equal(f.monitor.pollStates.get('a').status,'polling');
@@ -97,7 +96,7 @@ test('account empty page counts as success only after durable ACK, and an actual
 });
 
 test('account continuation pages cannot renew untouched rooms before the caught-up page is durably ACKed',async t=>{
-  const ack=deferred(),roomCalls=new Map();t.after(()=>ack.resolve());
+  const ack=Promise.withResolvers(),roomCalls=new Map();t.after(()=>ack.resolve());
   const f=fixture(t,{ids:['a','b'],feed:(_o,n)=>({
     events:n===1||n===5?[]:[notice(n===3?'a':'excluded')],syncToken:`feed-${n}`,...(n>1&&n<5?{continuationToken:`more-${n}`}:{})
   }),room:options=>{
@@ -124,7 +123,7 @@ test('account continuation pages cannot renew untouched rooms before the caught-
 });
 
 test('many rooms use at most two concurrent hydration calls; no global ACK while one is pending',async t=>{
-  const gates=[],f=fixture(t,{ids:['a','b','c','d','e','f'],room:options=>{const gate=deferred();gates.push({gate,id:options.squareChatMid});return gate.promise;}});
+  const gates=[],f=fixture(t,{ids:['a','b','c','d','e','f'],room:options=>{const gate=Promise.withResolvers();gates.push({gate,id:options.squareChatMid});return gate.promise;}});
   t.after(()=>{for(const {gate,id} of gates)gate.resolve({events:[],syncToken:`${id}-done`});});
   await flush();assert.equal(gates.length,2);assert.equal(f.durable.has(SQUARE_ACCOUNT_KEY),false);
   for(let i=0;i<6;i++){assert.ok(gates.length<=i+2);const {gate,id}=gates[i];gate.resolve({events:[],syncToken:`${id}-done`});await flush();}
@@ -132,7 +131,7 @@ test('many rooms use at most two concurrent hydration calls; no global ACK while
 });
 
 test('removal during name resolution prevents capture; re-selection persists a fresh baseline',async t=>{
-  const names=deferred();t.after(()=>names.resolve([]));
+  const names=Promise.withResolvers();t.after(()=>names.resolve([]));
   const f=fixture(t,{ids:['a'],room:()=>({events:[message('a','private')],syncToken:'new'}),resolveNames:()=>names.promise});await flush();
   f.monitor.update([]);names.resolve([{id:'private'}]);await flush();assert.deepEqual(f.captured,[]);assert.equal(f.monitor.pollStates.get('a').status,'stopped');
   f.driver.client.square.fetchSquareChatEvents=async()=>({events:[],syncToken:'new-baseline'});f.monitor.update([chat('a')]);await flush();
@@ -170,7 +169,7 @@ test('encrypted durable replay after interrupted account ACK deduplicates archiv
   t.after(()=>store.close());for(const id of ['a','excluded'])store.putChat(account.id,{...chat(id),name:id});store.designate(account.id,'a',true);store.setSetting(`monitor:${account.id}`,true);
   const storage=new VaultStorage(store,vault,account.id);await storage.set('monitor.square:a',{syncToken:'old',ready:true});await storage.set(SQUARE_ACCOUNT_KEY,{syncToken:'old-feed'});
   assert.notEqual(store.secret(account.id,'monitor.square:a'),JSON.stringify({syncToken:'old',ready:true}),'checkpoint 必須透過 VaultStorage 加密保存');
-  const original=storage.set.bind(storage),ack=deferred();let interrupt=true;t.after(()=>ack.reject(Error('interrupted checkpoint')));
+  const original=storage.set.bind(storage),ack=Promise.withResolvers();let interrupt=true;t.after(()=>ack.reject(Error('interrupted checkpoint')));
   storage.set=async(key,value)=>{if(key===SQUARE_ACCOUNT_KEY&&interrupt)return ack.promise;return original(key,value);};
   const requests=[],driver={storage,client:{square:{fetchMyEvents:async options=>{requests.push(options.syncToken);return {events:[notice('a'),notice('excluded')],syncToken:'next-feed'};},fetchSquareChatEvents:async options=>{assert.equal(options.squareChatMid,'a');return options.syncToken==='old'?{events:[message('a','one')],syncToken:'captured'}:{events:[],syncToken:'tail'};}}}};
   const capture=(id,m)=>archiveCapture(store,vault,account.id,id,m),states={};

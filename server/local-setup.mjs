@@ -128,9 +128,8 @@ export class LocalSetup {
       record={phase:'enrolling',profile,url:this.url,tokenId:minted.id,revocationRevision:this.hub.store.setting(`tokenRevocation:${minted.id}`,0),chatIds:data.chatIds,autoMonitorNewChats:data.autoMonitorNewChats,previousChats:before.filter(c=>c.enabled).map(c=>c.id),previousMonitor:this.hub.store.setting(`monitor:${id}`,false),previousMonitorRevision:this.hub.store.setting(`monitorRevision:${id}`,0)};
       this.save(id,record);
     });
-    let storageAttempted=false;
     try{
-      storageAttempted=true;await this.credentials.create(profile,this.url,{token:minted.token});
+      await this.credentials.create(profile,this.url,{token:minted.token});
       if(!await this.owns(record))fail(409,'profile_conflict','Protected credential verification failed. Existing profiles were not replaced.');
       this.checkAttempt(id,generation);this.checkPending(id,record);this.validate(id,data);
       if(selection(this.hub.store.chats(id))!==snapshot)fail(409,'selection_changed','The chat selection changed during setup. Review it again.');
@@ -153,7 +152,7 @@ export class LocalSetup {
       const monitorOwned=this.hub.store.transaction(()=>{this.hub.store.revoke(record.tokenId);const owned=this.restore(id,record);this.save(id,{...record,phase:'cleanup_required'});return owned;});
       // Stop/reconfigure a partially started receiver before reporting rollback.
       if(monitorOwned)try{await this.hub.monitor(id,record.previousMonitor===true,{expectedRevision:record.monitorRevision});}catch{}
-      if(storageAttempted)await this.cleanup(id,record);else this.save(id,{...record,phase:'revoked'});
+      await this.cleanup(id,record);
       this.hub.store.audit('local-admin','local-setup.enable',id,null,'failed');
       if(['selection_changed','profile_conflict','setup_cancelled','account_disconnected','gateway_paused','service_stopping'].includes(error.code))throw error;
       if(error.code==='credential_store_unavailable'||error.code==='credentials_required')credentialFailure();

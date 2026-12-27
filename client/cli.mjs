@@ -1,6 +1,5 @@
-import {parseArgs} from 'node:util';
+import {parseArgs,TextDecoder} from 'node:util';
 import {createReadStream} from 'node:fs';
-import {TextDecoder} from 'node:util';
 import {CredentialStore, configDirectory, credentialInput, endpoint, profileName} from './credentials.mjs';
 import {ClientError, EXIT, usage} from './errors.mjs';
 import {gatewayRequest} from './request.mjs';

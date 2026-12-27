@@ -95,13 +95,9 @@ test('Talk fast-empty responses back off to five seconds; a held response or ope
 // decryption, so this one round-trips real SDK ciphertext through the
 // request-local existing-key view used by reads, monitoring and media.
 test('real Letter Sealing text decrypts through the existing-key view without key registration',async t=>{
-  const {storage,driver,client}=fixture(t),own=keyPair(5),peer=keyPair(9);
-  client.profile={mid:self,displayName:'Synthetic'};
-  await storage.set(`e2eeKeys:${self}`,JSON.stringify(own));await storage.set('e2eeKeys:5',JSON.stringify(own));
-  client.talk.negotiateE2EEPublicKey=async({mid})=>{assert.equal(mid,friend);return {specVersion:2,publicKey:{keyId:9,keyData:Buffer.from(peer.pubKey,'base64')}};};
-  client.e2ee.registerE2EEKeyPair=client.e2ee.tryRegisterE2EEGroupKey=()=>assert.fail('Reads must not register keys');
-  const chunks=await client.e2ee.encryptE2EEMessage(friend,'封印 synthetic text','NONE');
-  const message=await driver.decryptMessage({id:'1',from:self,to:friend,toType:0,contentType:0,contentMetadata:{e2eeVersion:'2',contentType:'0',e2eeMark:'2'},chunks});
+  const f=fixture(t),own=keyPair(5),peer=keyPair(9);await receiver(f,own,peer);
+  const chunks=await f.client.e2ee.encryptE2EEMessage(friend,'封印 synthetic text','NONE');
+  const message=await f.driver.decryptMessage({id:'1',from:self,to:friend,toType:0,contentType:0,contentMetadata:{e2eeVersion:'2',contentType:'0',e2eeMark:'2'},chunks});
   assert.equal(message.text,'封印 synthetic text');
 });
 // Seal as another account with the real SDK, then restore this account's view.
@@ -112,14 +108,14 @@ async function sealFrom(client,storage,{mid,key},recipient,data,contentType){
   try{return await client.e2ee.encryptE2EEMessage(self,data,contentType);}
   finally{client.profile=profile;client.talk.negotiateE2EEPublicKey=negotiate;await storage.delete(`e2eeKeys:${mid}`);}
 }
-function receiver(t,{storage,client},own,peer){
+function receiver({storage,client},own,peer){
   client.profile={mid:self,displayName:'Synthetic'};
   client.talk.negotiateE2EEPublicKey=async({mid})=>{assert.equal(mid,friend);return {specVersion:2,publicKey:{keyId:peer.keyId,keyData:Buffer.from(peer.pubKey,'base64')}};};
   client.e2ee.registerE2EEKeyPair=client.e2ee.tryRegisterE2EEGroupKey=()=>assert.fail('Reads must not register keys');
   return Promise.all([storage.set(`e2eeKeys:${self}`,JSON.stringify(own)),storage.set(`e2eeKeys:${own.keyId}`,JSON.stringify(own))]);
 }
 test('real incoming Letter Sealing text and group text decrypt through the existing-key view',async t=>{
-  const f=fixture(t),own=keyPair(5),peer=keyPair(9);await receiver(t,f,own,peer);
+  const f=fixture(t),own=keyPair(5),peer=keyPair(9);await receiver(f,own,peer);
   const chunks=await sealFrom(f.client,f.storage,{mid:friend,key:peer},own,'incoming 受信 text','NONE');
   assert.equal((await f.driver.decryptMessage({id:'2',from:friend,to:self,toType:0,contentType:0,contentMetadata:{e2eeVersion:'2'},chunks})).text,'incoming 受信 text');
   // A member's group message under an existing cached group key generation.
@@ -129,7 +125,7 @@ test('real incoming Letter Sealing text and group text decrypt through the exist
   assert.equal((await f.driver.decryptMessage({id:'3',from:friend,to:group,toType:2,contentType:0,contentMetadata:{e2eeVersion:'2'},chunks:sealed})).text,'group グループ text');
 });
 test('real personal E2EE image metadata decrypts through the media view and stays authenticated',async t=>{
-  const f=fixture(t),own=keyPair(5),peer=keyPair(9);await receiver(t,f,own,peer);
+  const f=fixture(t),own=keyPair(5),peer=keyPair(9);await receiver(f,own,peer);
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1cAAAAASUVORK5CYII=','base64');
   const {keyMaterial,encryptedData}=await f.client.e2ee.encryptByKeyMaterial(png,Buffer.alloc(32,3));
   const chunks=await sealFrom(f.client,f.storage,{mid:friend,key:peer},own,{keyMaterial,fileName:'synthetic.png'},'IMAGE');

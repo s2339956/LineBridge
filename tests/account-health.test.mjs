@@ -9,7 +9,6 @@ import {ProtocolWorker} from '../server/worker.mjs';
 import {accountDiagnostic,accountCheckError,ACCOUNT_CHECK_TIMEOUT_MS} from '../server/account-health.mjs';
 
 const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
-const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 const profile={displayName:'Synthetic profile',mid:'synthetic-account'};
 const network=()=>Object.assign(new TypeError('secret URL https://token.invalid/secret'),{cause:{code:'ECONNRESET',message:'secret token'}});
 const protocol=code=>Object.assign(new Error('secret payload and headers'),{name:'RequestError',data:{code,reason:'secret'}});
@@ -80,7 +79,7 @@ test('disabling monitoring during a retry stays disabled after account recovery'
 });
 
 for(const action of ['disconnect','forget','remove','close'])test(`${action} cancels account retries and ignores a late in-flight success`,async t=>{
-  const pending=deferred();let fail=true;const {hub,a,r,driver}=await fixture(t,async()=>{if(fail)throw network();return pending.promise;});
+  const pending=Promise.withResolvers();let fail=true;const {hub,a,r,driver}=await fixture(t,async()=>{if(fail)throw network();return pending.promise;});
   await hub.healthcheck();fail=false;t.mock.timers.tick(5000);await flush();assert.equal(driver.checks,2);const job=r.healthJob;
   const before={profile:r.profile,lastChecked:r.lastChecked};
   if(action==='forget')hub.disconnect(a.id,true);else if(action==='close')hub.close();else hub[action](a.id);
@@ -97,7 +96,7 @@ test('disconnect before a retry fires prevents another RPC',async t=>{
 });
 
 test('a replaced session and overlapping health ticks cannot publish a late failure or duplicate probe',async t=>{
-  const pending=deferred();const {hub,a,r,driver}=await fixture(t,()=>pending.promise);
+  const pending=Promise.withResolvers();const {hub,a,r,driver}=await fixture(t,()=>pending.promise);
   const first=hub.healthcheck();await flush();assert.equal(r.accountHealth.status,'checking');assert.equal(driver.checks,1);
   await Promise.all([hub.healthcheck(),hub.healthcheck()]);assert.equal(driver.checks,1);
   await hub.connect(a.id);const replacement=hub.runtime.get(a.id);pending.reject(protocol('NOT_AUTHORIZED_DEVICE'));await first;await flush();
@@ -106,7 +105,7 @@ test('a replaced session and overlapping health ticks cannot publish a late fail
 });
 
 test('hung account checks are bounded, do not block other accounts and do not claim success',async t=>{
-  const never=deferred();const {hub,store,r,driver,success}=await fixture(t,()=>never.promise);
+  const never=Promise.withResolvers();const {hub,store,r,driver,success}=await fixture(t,()=>never.promise);
   const other=store.addAccount('Another synthetic account','line','IOSIPAD');await hub.connect(other.id);hub.runtime.get(other.id).driver.check=async()=>profile;
   const job=hub.healthcheck();await flush();assert.equal(hub.runtime.get(other.id).accountHealth.status,'healthy');assert.equal(driver.checks,1);
   t.mock.timers.tick(ACCOUNT_CHECK_TIMEOUT_MS+5000);await job;
@@ -128,7 +127,7 @@ test('profile RPC errors preserve safe classification across the real driver and
   d.client={profile:{...profile},talk:{getProfile:async()=>{throw protocol('NOT_AUTHORIZED_DEVICE');}}};
   let raw;try{await d.check();}catch(error){raw=error;}
   assert.equal(raw.code,'login_required');assert.equal(raw.accountDiagnostic.kind,'auth');assert.ok(!JSON.stringify(raw).includes('secret'));
-  const worker=new ProtocolWorker(null,null,null);const result=deferred();
+  const worker=new ProtocolWorker(null,null,null);const result=Promise.withResolvers();
   worker.pending.set('check',{method:'check',timer:setTimeout(()=>{},1000),reject:result.reject});
   worker.handle({type:'result',id:'check',error:{...JSON.parse(JSON.stringify(raw)),message:'secret payload',accountDiagnostic:{...raw.accountDiagnostic,stack:'secret',headers:'secret'}}});
   await assert.rejects(result.promise,error=>{assert.deepEqual(accountDiagnostic(error),raw.accountDiagnostic);assert.ok(!JSON.stringify(error).includes('secret'));return true;});

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
-import { createServer } from 'node:net';
+import {listenLocal} from './client-test-utils.mjs';
 import { request } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -14,18 +14,13 @@ import { createApps } from '../server/app.mjs';
 import {VERSION} from '../server/version.mjs';
 import {assertHttpTools} from './tunnel-transport.mjs';
 
-async function freePort(){const s=createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const port=s.address().port;await new Promise(r=>s.close(r));return port;}
 async function rawStatus(url,headers){return new Promise((resolve,reject)=>{const req=request(url,{headers},res=>{res.resume();resolve(res.statusCode);});req.on('error',reject);req.end();});}
 test('HTTP and MCP share scopes; the gateway cannot expose dashboard routes or bypass Cloudflare Access',async t=>{
-  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'test'),hub=new Hub(store,vault);
-  const adminPort=await freePort(),gatewayPort=await freePort(),root=resolve('.'),tunnels=new Tunnels(store,vault,root,gatewayPort);
-  const apps=createApps({hub,tunnels,root,adminPort,gatewayPort});
-  const adminServer=apps.admin.listen(adminPort,'127.0.0.1'),gatewayServer=apps.gateway.listen(gatewayPort,'127.0.0.1');
-  t.after(()=>{hub.close();tunnels.close();adminServer.closeAllConnections();gatewayServer.closeAllConnections();adminServer.close();gatewayServer.close();store.close();});
+  const {store,hub,base,adminBase,tunnels}=await localGateway(t);
   const a=await hub.addAccount({label:'Test sandbox',kind:'demo'});hub.designate(a.id,'demo-group',true);
   await hub.monitor(a.id,true);
   const token=hub.createToken({name:'AI',grants:[{accountId:a.id,read:true,send:true}]});
-  const base=`http://127.0.0.1:${gatewayPort}`,headers={Authorization:`Bearer ${token.token}`};
+  const headers={Authorization:`Bearer ${token.token}`};
   assert.equal((await fetch(`${base}/api/v1/version`)).status,401);
   assert.equal((await fetch(`${base}/api/v1/version`,{headers:{Authorization:'Bearer invalid'}})).status,401);
   const version=await (await fetch(`${base}/api/v1/version`,{headers})).json();assert.deepEqual(version,{service:'LineBridge',version:VERSION});
@@ -70,15 +65,14 @@ test('HTTP and MCP share scopes; the gateway cannot expose dashboard routes or b
   assert.ok(!found.isError);const page=JSON.parse(found.content[0].text);
   assert.equal(page.untrustedContent,true);assert.equal(page.results[0].message.text,content);
   assert.equal(sends,0);assert.deepEqual(store.token(token.id).grants,grants);
-  const local=`http://127.0.0.1:${adminPort}`;
-  assert.equal((await fetch(`${local}/admin/state`)).status,401);
-  const index=await fetch(`${local}/`),cookie=index.headers.getSetCookie()[0].split(';')[0];assert.equal(index.status,200);
-  const dashboard=await (await fetch(`${local}/admin/state`,{headers:{Cookie:cookie}})).json();assert.equal(dashboard.version,version.version);
-  assert.equal((await fetch(`${local}/admin/pause`,{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body:'{"enabled":false}'})).status,403);
-  assert.equal(await rawStatus(`${local}/admin/state`,{Cookie:cookie,Host:'evil.example'}),403);
-  const badCallback=await fetch(`${local}/oauth/cloudflare/callback?state=wrong&code=untrusted-secret`,{headers:{'Sec-Fetch-Site':'cross-site'}});
+  assert.equal((await fetch(`${adminBase}/admin/state`)).status,401);
+  const index=await fetch(`${adminBase}/`),cookie=index.headers.getSetCookie()[0].split(';')[0];assert.equal(index.status,200);
+  const dashboard=await (await fetch(`${adminBase}/admin/state`,{headers:{Cookie:cookie}})).json();assert.equal(dashboard.version,version.version);
+  assert.equal((await fetch(`${adminBase}/admin/pause`,{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body:'{"enabled":false}'})).status,403);
+  assert.equal(await rawStatus(`${adminBase}/admin/state`,{Cookie:cookie,Host:'evil.example'}),403);
+  const badCallback=await fetch(`${adminBase}/oauth/cloudflare/callback?state=wrong&code=untrusted-secret`,{headers:{'Sec-Fetch-Site':'cross-site'}});
   assert.equal(badCallback.status,400);assert.equal(badCallback.headers.getSetCookie().length,0);assert.ok(!(await badCallback.text()).includes('untrusted-secret'));
-  assert.equal(await rawStatus(`${local}/oauth/cloudflare/callback`,{Host:'evil.example','Sec-Fetch-Site':'cross-site'}),403);
+  assert.equal(await rawStatus(`${adminBase}/oauth/cloudflare/callback`,{Host:'evil.example','Sec-Fetch-Site':'cross-site'}),403);
   store.setSetting('tunnel',{provider:'cloudflare_quick',hostname:'',teamDomain:'',audience:''});tunnels.quickHost='test-tunnel.trycloudflare.com';
   assert.equal(await rawStatus(`${base}/api/v1/accounts`,{...headers,Host:tunnels.quickHost}),200);
   assert.equal(await rawStatus(`${base}/api/v1/accounts`,{Host:tunnels.quickHost}),401);
@@ -90,11 +84,13 @@ test('HTTP and MCP share scopes; the gateway cannot expose dashboard routes or b
   assert.equal((await fetch(`${base}/health`)).status,200);
 });
 
-async function localGateway(t,requireToken=false){
-  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'test'),hub=new Hub(store,vault),adminPort=await freePort(),gatewayPort=await freePort(),root=resolve('.'),tunnels=new Tunnels(store,vault,root,gatewayPort);
-  const apps=createApps({hub,tunnels,root,adminPort,gatewayPort,requireToken}),admin=apps.admin.listen(adminPort,'127.0.0.1'),gateway=apps.gateway.listen(gatewayPort,'127.0.0.1');
-  t.after(()=>{hub.close();tunnels.close();for(const s of [admin,gateway]){s.closeAllConnections();s.close();}store.close();});
-  return {store,hub,base:`http://127.0.0.1:${gatewayPort}`,adminBase:`http://127.0.0.1:${adminPort}`};
+async function localGateway(t,requireToken){
+  const admin=await listenLocal(t),gateway=await listenLocal(t),adminPort=admin.address().port,gatewayPort=gateway.address().port;
+  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'test'),hub=new Hub(store,vault),root=resolve('.'),tunnels=new Tunnels(store,vault,root,gatewayPort);
+  t.after(()=>{hub.close();tunnels.close();store.close();});
+  const apps=createApps({hub,tunnels,root,adminPort,gatewayPort,requireToken});
+  admin.on('request',apps.admin);gateway.on('request',apps.gateway);
+  return {store,hub,tunnels,base:`http://127.0.0.1:${gatewayPort}`,adminBase:`http://127.0.0.1:${adminPort}`};
 }
 
 test('HTTP, admin search and MCP apply validated message time bounds with read scope',async t=>{
@@ -132,17 +128,15 @@ test('only the local admin can save refresh settings, with strict bounds and sta
 });
 
 test('only the local admin can acknowledge a Talk gap, and only the one shown',async t=>{
-  const store=new Store(':memory:'),hub=new Hub(store,new Vault(randomBytes(32),'test')),adminPort=await freePort(),gatewayPort=await freePort(),root=resolve('.'),tunnels=new Tunnels(store,hub.vault,root,gatewayPort);
-  const apps=createApps({hub,tunnels,root,adminPort,gatewayPort}),adminServer=apps.admin.listen(adminPort,'127.0.0.1'),gatewayServer=apps.gateway.listen(gatewayPort,'127.0.0.1');
-  t.after(()=>{hub.close();tunnels.close();adminServer.closeAllConnections();gatewayServer.closeAllConnections();adminServer.close();gatewayServer.close();store.close();});
+  const {store,hub,adminBase:base,base:gateway}=await localGateway(t);
   const a=store.addAccount('Synthetic LINE gap','line','IOSIPAD'),other=store.addAccount('Other gap','line','IOSIPAD'),old='2026-10-03T00:00:00.000Z',newer='2026-10-04T00:00:00.000Z';
   for(const {id} of [a,other]){store.setSetting(`monitor:${id}`,true);store.setSetting(`talkGap:${id}`,newer);}
-  const base=`http://127.0.0.1:${adminPort}`,path=id=>`/admin/accounts/${id}/monitor/gap/acknowledge`,gap=id=>store.setting(`talkGap:${id}`,null);
+  const path=id=>`/admin/accounts/${id}/monitor/gap/acknowledge`,gap=id=>store.setting(`talkGap:${id}`,null);
   const cookie=(await fetch(base)).headers.get('set-cookie').split(';')[0],post=(id,body,headers={Cookie:cookie,Origin:base,'X-Line-Bridge':'dashboard'})=>fetch(base+path(id),{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
   assert.equal((await post(a.id,{gapAt:newer},{})).status,401);
   assert.equal((await post(a.id,{gapAt:newer},{Cookie:cookie})).status,403);
   const token=hub.createToken({name:'AI',grants:[{accountId:a.id,read:true,send:true}]});
-  assert.equal((await fetch(`http://127.0.0.1:${gatewayPort}${path(a.id)}`,{method:'POST',headers:{Authorization:`Bearer ${token.token}`,'Content-Type':'application/json'},body:JSON.stringify({gapAt:newer})})).status,404);
+  assert.equal((await fetch(gateway+path(a.id),{method:'POST',headers:{Authorization:`Bearer ${token.token}`,'Content-Type':'application/json'},body:JSON.stringify({gapAt:newer})})).status,404);
   for(const body of [{},{gapAt:null},{gapAt:[newer]}])assert.equal((await post(a.id,body)).status,400);
   const stale=await post(a.id,{gapAt:old});assert.equal(stale.status,409);assert.equal((await stale.json()).error,'gap_changed');assert.equal(gap(a.id),newer);
   assert.equal((await post('missing',{gapAt:newer})).status,404);
@@ -153,7 +147,7 @@ test('only the local admin can acknowledge a Talk gap, and only the one shown',a
 });
 
 test('same-VM HTTP and official MCP clients read/send without minting a token',async t=>{
-  const {hub,store,base,adminBase}=await localGateway(t);
+  const {hub,store,base,adminBase}=await localGateway(t,false);
   assert.deepEqual(await (await fetch(`${base}/api/v1/accounts`)).json(),[]);
   const setup=await (await fetch(`${base}/api/v1/status`)).json();assert.equal(setup.authentication,'local');assert.equal(setup.setup.mcp,`${base}/mcp`);
   const a=await hub.addAccount({label:'Local sandbox',kind:'demo'});hub.designate(a.id,'demo-group',true);
@@ -220,10 +214,12 @@ test('strict token mode keeps localhost authenticated',async t=>{
 
 test('dashboard combined setup enrolls privately; local profiles reject browsers/proxies and work with the data CLI',async t=>{
   const {LocalSetup}=await import('../server/local-setup.mjs'),{runCli}=await import('../client/cli.mjs');
-  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic'),hub=new Hub(store,vault),adminPort=await freePort(),gatewayPort=await freePort(),root=resolve('.'),tunnels=new Tunnels(store,vault,root,gatewayPort),items=new Map();
+  const admin=await listenLocal(t),gateway=await listenLocal(t),adminPort=admin.address().port,gatewayPort=gateway.address().port;
+  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic'),hub=new Hub(store,vault),root=resolve('.'),tunnels=new Tunnels(store,vault,root,gatewayPort),items=new Map();
   const credentials={protection:'synthetic protected store',create:async(profile,url,value)=>{items.set(profile,{url,...value});},get:async profile=>{if(!items.has(profile))throw Object.assign(new Error('synthetic'),{code:'credentials_required'});return items.get(profile);},forget:async profile=>items.delete(profile)};
-  const localSetup=new LocalSetup(hub,{credentials,gatewayPort}),apps=createApps({hub,tunnels,root,adminPort,gatewayPort,localSetup}),admin=apps.admin.listen(adminPort,'127.0.0.1'),gateway=apps.gateway.listen(gatewayPort,'127.0.0.1');
-  t.after(()=>{hub.close();tunnels.close();for(const s of [admin,gateway]){s.closeAllConnections();s.close();}store.close();});
+  const localSetup=new LocalSetup(hub,{credentials,gatewayPort}),apps=createApps({hub,tunnels,root,adminPort,gatewayPort,localSetup});
+  admin.on('request',apps.admin);gateway.on('request',apps.gateway);
+  t.after(()=>{hub.close();tunnels.close();store.close();});
   const a=await hub.addAccount({label:'Synthetic enrollment',kind:'demo'}),local=`http://127.0.0.1:${adminPort}`,base=`http://127.0.0.1:${gatewayPort}`,route=`${local}/admin/accounts/${a.id}/local-setup`;
   const page=await fetch(local),cookie=page.headers.getSetCookie()[0].split(';')[0],headers={Cookie:cookie,Origin:local,'X-Line-Bridge':'dashboard','Content-Type':'application/json'},body=JSON.stringify({chatIds:['demo-group'],read:true,send:true,confirmed:true});
   assert.equal((await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body})).status,401);
@@ -267,11 +263,12 @@ test('dashboard combined setup enrolls privately; local profiles reject browsers
 
 test('the status probe reports service identity without the protected store, tunnel checks or debug records',async t=>{
   const {LocalSetup}=await import('../server/local-setup.mjs');
-  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic'),hub=new Hub(store,vault),adminPort=await freePort(),items=new Map();let reads=0,tunnelChecks=0;
+  const admin=await listenLocal(t),adminPort=admin.address().port;
+  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic'),hub=new Hub(store,vault),items=new Map();let reads=0,tunnelChecks=0;
   const credentials={protection:'synthetic',create:async(profile,url,value)=>{items.set(profile,{url,...value});},get:async profile=>{reads++;return items.get(profile);},forget:async profile=>{items.delete(profile);}};
   const localSetup=new LocalSetup(hub,{credentials}),tunnels={config:()=>({provider:'local'}),status:async()=>{tunnelChecks++;return {provider:'local',connected:true};}};
-  const apps=createApps({hub,tunnels,root:resolve('.'),adminPort,instance:'synthetic-instance',localSetup}),admin=apps.admin.listen(adminPort,'127.0.0.1');
-  t.after(()=>{hub.close();admin.closeAllConnections();admin.close();store.close();});
+  const apps=createApps({hub,tunnels,root:resolve('.'),adminPort,instance:'synthetic-instance',localSetup});admin.on('request',apps.admin);
+  t.after(()=>{hub.close();store.close();});
   const a=await hub.addAccount({label:'Status sandbox',kind:'demo'});await localSetup.enable(a.id,{chatIds:['demo-group'],read:true,send:true,confirmed:true});
   const base=`http://127.0.0.1:${adminPort}`;
   assert.equal((await fetch(`${base}/admin/status`)).status,401);

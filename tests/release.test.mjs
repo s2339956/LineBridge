@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {execFileSync, spawnSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import {copyFile, mkdir, mkdtemp, readFile, realpath, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -8,7 +8,7 @@ import {main, parseOptions} from '../scripts/release.mjs';
 import {main as publish} from '../scripts/publish.mjs';
 import {root} from '../scripts/packaging.mjs';
 import {nextVersion, versionPlan} from '../scripts/version.mjs';
-import {versionFixture} from './version-test-utils.mjs';
+import {initGitFixture, versionFixture} from './version-test-utils.mjs';
 import {removeClientFixture} from './client-test-utils.mjs';
 
 test('release helper commands validate arguments and preserve publisher options', () => {
@@ -48,9 +48,7 @@ test('publish forwards options and dependency context to the existing publisher'
 
 async function gitFixture(t) {
   const {directory, current} = await versionFixture(t);
-  const git = args => execFileSync('git', args, {cwd: directory, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']}).trim();
-  git(['init', '-b', 'release-test']);
-  for (const [name, value] of [['user.name', 'Release Test'], ['user.email', 'release@example.invalid'], ['commit.gpgsign', 'false'], ['tag.gpgsign', 'false'], ['core.autocrlf', 'false'], ['core.hooksPath', '.git/empty-hooks']]) git(['config', name, value]);
+  const git = initGitFixture(directory);
   git(['add', '.']);
   git(['commit', '-m', 'Initial fixture']);
   const remote = await mkdtemp(join(tmpdir(), 'linebridge-release-origin-'));

@@ -19,8 +19,8 @@ function formNode(text=''){
   const textarea={value:text,addEventListener(type,handler){listeners[type]=handler;}};
   const button={disabled:false,classList:{add(){},remove(){}}};
   const feedback={hidden:true,textContent:''};
-  const form={elements:{text:textarea},listeners,feedback,querySelector(){return button;},addEventListener(type,handler){listeners[type]=handler;},requestSubmit(){listeners.submit({preventDefault(){},currentTarget:form});}};
-  return {form,textarea,button,feedback,listeners};
+  const form={elements:{text:textarea},querySelector(){return button;},addEventListener(type,handler){listeners[type]=handler;},requestSubmit(){listeners.submit({preventDefault(){},currentTarget:form});}};
+  return {form,textarea,feedback};
 }
 
 function readerFixture({text='舊草稿',api}={}){
@@ -29,19 +29,13 @@ function readerFixture({text='舊草稿',api}={}){
     this._innerHTML=value;
     if(value.includes('id="send-form"')){active=formNode('');messageList={innerHTML:'',scrollTop:0,scrollHeight:0};}else active=null;
   }};
-  const nodes=new Map([
-    ['#reader',reader],['#send-feedback',active.feedback],['#toggle-chat-monitor',{addEventListener(){}}],
-    ['#search-chat-messages',{addEventListener(){}}],['#refresh-messages',{addEventListener(){}}],
-    ['#chat-info',{addEventListener(){},setAttribute(){}}],['#chat-info-panel',{hidden:false}],
-    ['.message-list',messageList]
-  ]);
   const account={id:'account-a',kind:'demo',profile:{mid:'self'},monitor:{lastSequence:1,storedMessages:1},designatedChats:1,status:'connected'};
   const chats=[{id:'chat-a',name:'聊天室 A',kind:'group',enabled:false},{id:'chat-b',name:'聊天室 B',kind:'group',enabled:false}];
-  const jobs=[],errors=[];
+  const jobs=[];
   const context={
     state:{accounts:[account]},selectedAccount:account.id,selectedChat:'chat-a',chats,reading:false,sending:false,sendAttempt:null,
     archiveEpoch:0,readerChat:null,chatInfoOpen:false,seenMessages:new Set(),monitorAccount:account.id,
-    action:job=>{const promise=Promise.resolve().then(job).catch(error=>{errors.push(error);});jobs.push(promise);return promise;},
+    action:job=>jobs.push(job()),
     api:api??(async()=>({messages:[]})),renderChatMonitoring(){},flushDiscoveredChats(){},refresh:async()=>{},
     switchTab(){},archive:{open:async()=>{}},toast(){},
     prepareSendIntent:(previous,accountId,chatId,message,options)=>prepareSendIntent(previous,accountId,chatId,message,{...options,newKey:()=>`key-${jobs.length+1}`}),
@@ -52,22 +46,23 @@ function readerFixture({text='舊草稿',api}={}){
       if(selector==='#send-form textarea')return active?.textarea??null;
       if(selector==='#send-feedback')return active?.feedback??null;
       if(selector==='.message-list')return messageList;
-      return nodes.get(selector)??{addEventListener(){},setAttribute(){},classList:{toggle(){}}};
+      if(selector==='#reader')return reader;
+      return {addEventListener(){},setAttribute(){},classList:{toggle(){}}};
     }
   };
   const install=(chatId,value,html=`<form id="send-form"><textarea></textarea></form>`)=>{
-    context.selectedChat=chatId;active=formNode(value);reader._innerHTML=html;messageList={innerHTML:'',scrollTop:0,scrollHeight:0};nodes.set('.message-list',messageList);
+    context.selectedChat=chatId;active=formNode(value);reader._innerHTML=html;messageList={innerHTML:'',scrollTop:0,scrollHeight:0};
   };
   vm.runInNewContext(source.slice(readerStart,readerEnd),context);
-  return {context,reader,jobs,errors,active:()=>active,install,account,chats};
+  return {context,reader,jobs,active:()=>active,install};
 }
 
 test('readMessages keeps the live draft during a delayed GET and blocks stale concurrent refreshes',async()=>{
   const pending=Promise.withResolvers();
-  const f=readerFixture({api:async()=>pending.promise});
+  let reads=0;const f=readerFixture({api:async()=>{reads++;return pending.promise;}});
   const first=f.context.readMessages(),second=f.context.readMessages();
   f.active().textarea.value='使用者後來輸入';
-  await second;
+  assert.equal(reads,1);await second;
   pending.resolve({messages:[]});
   await first;
   assert.equal(f.active().textarea.value,'使用者後來輸入');
@@ -80,7 +75,7 @@ test('a failed GET preserves the compose form and its draft',async()=>{
   await f.context.readMessages();
   assert.equal(f.active().form,form);
   assert.equal(f.active().textarea.value,'不要丟失的草稿');
-  assert.match(f.reader.innerHTML,/send-form/);
+  assert.match(f.reader.innerHTML,/send-form/);assert.match(f.context.$('.message-list').innerHTML,/synthetic read failure/);
 });
 
 test('a response for another chat cannot replace the current reader',async()=>{
@@ -93,62 +88,32 @@ test('a response for another chat cannot replace the current reader',async()=>{
   assert.equal(f.active().textarea.value,'聊天室 B 草稿');
 });
 
-test('a delayed POST clears only the unchanged draft for the same chat',async()=>{
-  const samePost=Promise.withResolvers(),samePosts=[];
-  const same=readerFixture({text:'訊息 A',api:async(path,options)=>{
-    if(options?.method==='POST'){samePosts.push(JSON.parse(options.body));return samePost.promise;}
-    return {messages:[]};
-  }});
-  await same.context.readMessages();
-  same.active().form.listeners.submit({preventDefault(){},currentTarget:same.active().form});
-  await tick();
-  assert.equal(samePosts.length,1,'同聊天室送出已實際進入 POST');
-  samePost.resolve({delivery:'sandbox_only'});
-  await Promise.all(same.jobs);
-  assert.equal(same.active().textarea.value,'','同聊天室只清空已送出的原文');
-
-  const failedPost=Promise.withResolvers();
-  const failed=readerFixture({text:'失敗後仍要保留',api:async(path,options)=>options?.method==='POST'?failedPost.promise:{messages:[]}});
-  await failed.context.readMessages();
-  failed.active().form.listeners.submit({preventDefault(){},currentTarget:failed.active().form});
-  await tick();
-  failedPost.reject(Object.assign(new Error('synthetic send failure'),{code:'delivery_unknown'}));
-  await Promise.all(failed.jobs);
-  assert.equal(failed.active().textarea.value,'失敗後仍要保留','POST 失敗不清除尚未重送的草稿');
-
+for(const scenario of ['unchanged','failed','edited','switched'])test(`a delayed POST preserves the right draft and intent: ${scenario}`,async()=>{
   const post=Promise.withResolvers(),posts=[];
   const f=readerFixture({text:'訊息 A',api:async(path,options)=>{
-    if(options?.method==='POST'){posts.push(JSON.parse(options.body));return post.promise;}
-    return {messages:[]};
+    if(options?.method!=='POST')return {messages:[]};
+    posts.push(JSON.parse(options.body));return post.promise;
   }});
-  await f.context.readMessages();
-  const form=f.active().form;
-  form.listeners.submit({preventDefault(){},currentTarget:form});
-  await tick();
-  assert.equal(posts.length,1,`送出 handler 已實際進入 POST: ${f.errors.map(error=>error.message).join(', ')}`);
-  form.elements.text.value='訊息 B';
-  form.listeners.submit({preventDefault(){},currentTarget:form});
-  post.resolve({delivery:'sandbox_only'});
-  await Promise.all(f.jobs);
+  await f.context.readMessages();const form=f.active().form;
+  form.requestSubmit();await tick();
+  assert.equal(posts.length,1);assert.equal(posts[0].text,'訊息 A');
+  if(scenario==='edited'){
+    form.elements.text.value='訊息 B';form.requestSubmit();
+  }else if(scenario==='switched'){
+    f.context.selectedAccount='account-b';f.install('chat-b','訊息 B');
+    f.context.sendAttempt={key:'new-chat-intent',accountId:'account-b',chatId:'chat-b',text:'訊息 B'};
+  }
+  const jobs=Promise.all(f.jobs);
+  if(scenario==='failed'){
+    post.reject(Object.assign(new Error('synthetic send failure'),{code:'delivery_unknown'}));
+    await assert.rejects(jobs,{code:'delivery_unknown'});
+    assert.equal(f.active().feedback.hidden,false);
+  }else{post.resolve({delivery:'sandbox_only'});await jobs;}
   assert.equal(posts.length,1);
-  assert.equal(f.active().textarea.value,'訊息 B');
-
-  const otherPost=Promise.withResolvers();let otherPostStarted=false;
-  const other=readerFixture({text:'訊息 A',api:async(path,options)=>{
-    if(options?.method==='POST'){otherPostStarted=true;return otherPost.promise;}
-    return {messages:[]};
-  }});
-  await other.context.readMessages();
-  const otherForm=other.active().form;
-  otherForm.listeners.submit({preventDefault(){},currentTarget:otherForm});
-  await tick();
-  assert.equal(otherPostStarted,true,'跨聊天室案例已進入 POST');
-  other.context.selectedAccount='account-b';other.context.selectedChat='chat-b';otherForm.elements.text.value='另一個聊天室的草稿';
-  other.context.sendAttempt={key:'new-chat-intent',accountId:'account-b',chatId:'chat-b',text:'另一個聊天室的草稿'};
-  otherPost.resolve({delivery:'sandbox_only'});
-  await Promise.all(other.jobs);
-  assert.equal(otherForm.elements.text.value,'另一個聊天室的草稿');
-  assert.equal(other.context.sendAttempt.key,'new-chat-intent','舊 POST 不覆蓋新聊天室的送出意圖');
+  const expected={unchanged:'',failed:'訊息 A',edited:'訊息 B',switched:'訊息 B'};
+  assert.equal(f.active().textarea.value,expected[scenario]);
+  const key=scenario==='switched'?'new-chat-intent':scenario==='failed'?posts[0].idempotencyKey:undefined;
+  assert.equal(f.context.sendAttempt?.key,key);
 });
 
 test('a forced monitor refresh failure leaves the version retryable',async()=>{

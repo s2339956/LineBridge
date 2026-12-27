@@ -4,7 +4,6 @@ import {RoomMonitor as LiveMonitor} from './room-monitor-fixture.mjs';
 
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 const diagnosticFields=new Set(['page','eventCount','eventsTruncated','recognizedMessageCount','eventTypeCounts','eventStatusCounts','cursorProvided','cursorChanged','continuationPresent','continuationSent','eventTokenEqualsInputCount','eventTokenEqualsOutputCount','baselineBefore','checkpointSucceeded','elapsedMs','baselineAfter']);
 function fixture(t,driver,options={}){
   t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-05T00:00:00Z')});
@@ -22,7 +21,7 @@ test('OpenChat pagination diagnostics are absent by default',async t=>{
 });
 
 test('opt-in pagination diagnostics count a baseline page without exposing content or claiming its pending ACK',async t=>{
-  const secret='SYNTHETIC_SECRET_NEVER_EXPOSE',input=`${secret}_input`,output=`${secret}_output`,ack=deferred(),saved=[];
+  const secret='SYNTHETIC_SECRET_NEVER_EXPOSE',input=`${secret}_input`,output=`${secret}_output`,ack=Promise.withResolvers(),saved=[];
   const events=[
     {type:'RECEIVE_MESSAGE',eventStatus:'NORMAL',syncToken:input,payload:{receiveMessage:{senderDisplayName:secret,squareMessage:{message:{id:secret,from:secret,text:secret}}}}},
     {type:6,eventStatus:2,syncToken:output,payload:{notifiedMarkAsRead:{private:secret}}},
@@ -79,7 +78,7 @@ test('diagnostic mode leaves repeated nonempty control pages initializing and ob
 });
 
 test('removal while diagnostic checkpoint is pending cannot report a late ACK as stream success',async t=>{
-  const ack=deferred();
+  const ack=Promise.withResolvers();
   const driver={storage:{get:async()=>({syncToken:'synthetic-old',ready:false}),set:()=>ack.promise},client:{square:{fetchSquareChatEvents:async()=>({events:[],syncToken:'synthetic-new'})}}};
   t.after(()=>ack.resolve());const {monitor,room,states}=fixture(t,driver,{diagnostics:true});await flush();
   assert.equal(states.at(-1).pagination.checkpointSucceeded,false);

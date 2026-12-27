@@ -57,7 +57,7 @@ function fixture(){
     document:{body:{dataset:{}},querySelectorAll(){return [];},querySelector(){return null;}},
     api:async(path,options)=>{requests.push({path,options});if(path==='/state')return state;if(path===`/accounts/${account.id}/chats`)return next;if(path===`/accounts/${account.id}/discover`)return {chats:next,warnings:[]};throw new Error('Unexpected request: '+path);},
     renderRefreshSettings(){},renderAccounts(){},renderLocalAccess(){},renderTokens(){},
-    renderAudit(){},renderTunnel(){},renderMonitoring(){},renderAiInstructions(){},
+    activity:{render(){}},connections:{render(){}},renderMonitoring(){},renderAiInstructions(){},
     dashboard:{render(){}},archive:{render(){}},wizard:{sync(){},render(){}},providerName:value=>value,
     renderAccountPane(){node('#chat-pane').innerHTML='new pane';},
     sessionFetch(){throw new Error('The permission controller boundary is mocked');},

@@ -8,13 +8,12 @@ import {mcpHandler} from '../server/mcp.mjs';
 
 const secret='synthetic-protected-token',cfSecret='synthetic-access-secret';
 const options=mcpOptions({profile:'selected',url:'http://127.0.0.1:3211','client-config':'/tmp/linebridge-synthetic-profiles'},{});
-function mock({mode='read',fetchImpl}={}) {
+function mock({mode='read'}={}) {
   const calls=[],reads=[];
   const store={get:async name=>{reads.push(name);return {url:options.url,token:secret,cfAccessClientId:'synthetic-access-id',cfAccessClientSecret:cfSecret};}};
   const send=async(url,init)=>{
     const rpc=JSON.parse(init.body);calls.push({url,init,rpc});
     assert.equal(url,options.url+'/mcp');assert.equal(init.redirect,'error');assert.equal(init.headers.Authorization,'Bearer '+secret);assert.equal(init.headers['CF-Access-Client-Secret'],cfSecret);
-    if(fetchImpl)return fetchImpl(url,init,rpc);
     const result=rpc.method==='initialize' ? {protocolVersion:rpc.params.protocolVersion,serverInfo:{name:'LineBridge',version:'0.7.13'},capabilities:{tools:{}}} : rpc.method==='tools/list' ? {tools:[...READ_TOOLS,...SEND_TOOLS,'future_unreviewed_tool'].map(name=>({name,inputSchema:{type:'object'}}))} : {content:[{type:'text',text:JSON.stringify({service:'LineBridge',version:'0.7.13'})}]};
     return rpc.id===undefined ? new Response(null,{status:202}) : Response.json({jsonrpc:'2.0',id:rpc.id,result});
   };

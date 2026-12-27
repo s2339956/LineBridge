@@ -113,7 +113,7 @@ export async function stageAssets(plan, version, releaseRoot = join(root, 'relea
   return staged;
 }
 
-function command(executable, args, inherit = false, directory = root) {
+export function command(executable, args, inherit = false, directory = root) {
   return execFileSync(executable, args, {cwd: directory, encoding: 'utf8', windowsHide: true, stdio: inherit ? 'inherit' : ['ignore', 'pipe', 'pipe']})?.trim();
 }
 

@@ -1,9 +1,8 @@
-import {execFileSync} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {root} from './packaging.mjs';
-import {main as publish} from './publish.mjs';
+import {command, main as publish} from './publish.mjs';
 import {applyVersionPlan, validateBump, versionPlan} from './version.mjs';
 
 const help = `LineBridge release helpers for Windows, macOS and Linux.
@@ -49,10 +48,6 @@ export function parseOptions(args) {
   }
   if (command === 'bump') { options.bump ??= 'patch'; validateBump(options.bump); }
   return options;
-}
-
-function command(executable, args, inherit, directory) {
-  return execFileSync(executable, args, {cwd: directory, encoding: 'utf8', windowsHide: true, stdio: inherit ? 'inherit' : ['ignore', 'pipe', 'pipe']})?.trim();
 }
 
 export async function main(args = process.argv.slice(2), {

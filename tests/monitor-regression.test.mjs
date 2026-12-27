@@ -9,7 +9,6 @@ import {LineDriver} from '../server/drivers.mjs';
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const empty={operationResponse:{operations:[]}};
-const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
 function clock(t){t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-03T00:00:00Z')});}
 function fixture(t,driver,chats=[{id:'chosen',kind:'group'}],capture=()=>{}){
   const states=[],monitor=new LiveMonitor(driver,(_event,state)=>states.push(state),capture,{refreshIntervalMs:500});
@@ -19,7 +18,7 @@ function fixture(t,driver,chats=[{id:'chosen',kind:'group'}],capture=()=>{}){
 }
 
 test('a synthetic 20-second empty Talk poll survives the old deadline and renews success only after checkpoint ACK',async t=>{
-  clock(t);const ack=deferred(),saved=[],requests=[];
+  clock(t);const ack=Promise.withResolvers(),saved=[],requests=[];
   const driver={storage:{get:async()=>({revision:1n}),set:async(key,value)=>{saved.push([key,value]);await ack.promise;}},client:{talk:{sync:options=>{
     requests.push(options);
     return new Promise((resolve,reject)=>{
@@ -37,7 +36,7 @@ test('a synthetic 20-second empty Talk poll survives the old deadline and renews
 });
 
 test('a real timeout is visible through the next pending retry; durable recovery clears the error and resets backoff',async t=>{
-  clock(t);const recovery=deferred();let polls=0;
+  clock(t);const recovery=Promise.withResolvers();let polls=0;
   const driver={storage:{get:async()=>({revision:1}),set:async()=>{}},client:{talk:{sync:options=>{
     polls++;
     if(polls===1)return empty;
@@ -100,7 +99,7 @@ test('stop cancels a pending poll and an idle/backoff delay without emitting fai
 });
 
 test('removing an OpenChat cancels its poll and a late checkpoint cannot overwrite stopped status',async t=>{
-  clock(t);const ack=deferred();let signal;
+  clock(t);const ack=Promise.withResolvers();let signal;
   const driver={storage:{get:async()=>({syncToken:'old',ready:true}),set:()=>ack.promise},monitorRequest:(s,operation)=>{signal=s;return operation();},client:{square:{fetchSquareChatEvents:async()=>({events:[],syncToken:'new'})}}};
   const {monitor,states}=fixture(t,driver,[{id:'room',kind:'openchat'}]);await flush();const room=monitor.rooms.get('room');
   monitor.update([]);assert.equal(signal.aborted,true);assert.equal(states.at(-1).status,'stopped');

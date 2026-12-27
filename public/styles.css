@@ -647,7 +647,7 @@ mark{padding:0 2px;border-radius:4px;background:color-mix(in srgb,var(--accent) 
 .token-scope-account .grant-row{padding:0;border-top:0}
 .token-scope-account .dialog-note{margin-top:0}
 .token-scope-account .picker-list{max-height:240px}
-.grant-list{display:grid}
+.grant-list{display:grid;padding:0 2px}
 .grant-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--border)}
 .grant-row:first-child{border-top:0}
 .grant-row strong{display:block;font-size:13.5px;font-weight:600}
@@ -734,7 +734,6 @@ dialog[open]::backdrop{background:rgb(10 14 20 / 30%);-webkit-backdrop-filter:bl
 .dialog-head h2{font-size:18px;font-weight:700;letter-spacing:-.015em}
 .dialog-note{margin-top:14px;color:var(--text-3);font-size:12.5px}
 #account-form:has(input[value=demo]:checked) .device-field{display:none}
-.grant-list{padding:0 2px}
 .secret{margin-top:14px;font-family:var(--mono);font-size:12.5px;resize:none}
 .login-content{display:flex;flex-direction:column;align-items:center;min-height:200px;margin-top:10px;text-align:center}
 .qr{position:relative;padding:12px;overflow:hidden;border-radius:18px;background:#fff;box-shadow:0 0 0 1px var(--border),var(--shadow);animation:pop-in .5s var(--spring)}

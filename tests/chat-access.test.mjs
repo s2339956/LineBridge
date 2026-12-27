@@ -23,7 +23,6 @@ async function fixture(t,{path=':memory:',enroll=true,send=true}={}){
   const preview=(chat='demo-openchat')=>access.preview(id,chat),apply=(enabled,chat='demo-openchat',extra={})=>access.apply(id,chat,{enabled,confirmed:true,snapshot:preview(chat).snapshot},extra);
   return {store,hub,setup,credentials,items,access,id,preview,apply,vault};
 }
-const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 
 test('toggle synchronizes only the selected chat and existing managed credential; last OFF stays empty',async t=>{
   const f=await fixture(t),record=f.setup.record(f.id),credential=await f.credentials.get(record.profile),token=f.store.token(record.tokenId),actor=f.hub.authenticate(credential.token);
@@ -80,7 +79,7 @@ test('manual overlapping/wildcard and token-free grants cannot accidentally gain
 
 test('stale UI, concurrent toggles, revoke, cancel, grant changes and ABA fail closed after credential await',async t=>{
   for(const mutate of ['toggle','revoke','cancel','grant','designationABA','setupABA','grantABA','manual']){
-    const f=await fixture(t),gate=deferred(),r=f.setup.record(f.id),credential=await f.credentials.get(r.profile),controller=new AbortController();
+    const f=await fixture(t),gate=Promise.withResolvers(),r=f.setup.record(f.id),credential=await f.credentials.get(r.profile),controller=new AbortController();
     f.credentials.get=()=>gate.promise;f.access.ownershipTimeoutMs=1000;
     const pending=f.apply(true,'demo-openchat',{signal:controller.signal});
     if(mutate==='toggle')await f.apply(false,'demo-group');
@@ -169,7 +168,7 @@ test('scope updates fail closed on stale, unknown, conflicting, paused, locked o
   f.credentials.get=async()=>{throw Error('locked');};f.store.setSetting('aiEnabled',false);
   await scope(f,['demo-group']);unchanged();f.credentials.get=get;f.store.setSetting('aiEnabled',true);
   for(const mutate of ['toggle','grantABA','revoke']){
-    const g=await fixture(t),gate=deferred(),r=g.setup.record(g.id),credential=await g.credentials.get(r.profile);
+    const g=await fixture(t),gate=Promise.withResolvers(),r=g.setup.record(g.id),credential=await g.credentials.get(r.profile);
     g.credentials.get=()=>gate.promise;g.access.ownershipTimeoutMs=1000;
     const pending=scope(g,['demo-group','demo-openchat']);
     if(mutate==='toggle')g.store.designate(g.id,'demo-group',false);
@@ -211,7 +210,7 @@ test('a managed scope update widens sending only when it says so, with proof, cu
   const get=f.credentials.get;f.credentials.get=async()=>{throw Error('locked');};
   await assert.rejects(scope(f,both,allow),{code:'managed_profile_unavailable'});f.credentials.get=get;unchanged();
   // A sending change while the credential is read is a concurrent change.
-  const gate=deferred(),credential=await get(f.setup.record(f.id).profile);f.credentials.get=()=>gate.promise;f.access.ownershipTimeoutMs=1000;
+  const gate=Promise.withResolvers(),credential=await get(f.setup.record(f.id).profile);f.credentials.get=()=>gate.promise;f.access.ownershipTimeoutMs=1000;
   const pending=scope(f,both,allow);f.store.setTokenGrants(f.tokenId,[{...f.grant(),sendChatIds:[]}]);gate.resolve(credential);
   await assert.rejects(pending,{code:'chat_access_changed'});f.credentials.get=get;f.store.setTokenGrants(f.tokenId,[{...f.grant(),sendChatIds:['demo-group']}]);
   const sends=()=>f.store.audits().filter(a=>a.action==='chat.access'&&a.outcome==='local-send').map(a=>a.chat_id);assert.deepEqual(sends(),[]);

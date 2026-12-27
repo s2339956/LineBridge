@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {basename,join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {execFileSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {parseOptions, releasePlan, hasRosetta, stageAssets, findRelease, publishAssets, main, githubTagCommit} from '../scripts/publish.mjs';
 import {sha256} from '../scripts/packaging.mjs';
 import {removeClientFixture} from './client-test-utils.mjs';
 import {nextVersion, versionPlan, VERSION_FILES} from '../scripts/version.mjs';
-import {versionFixture} from './version-test-utils.mjs';
+import {initGitFixture, versionFixture} from './version-test-utils.mjs';
 
 test('publish options and native platform selection', () => {
   assert.deepEqual(parseOptions(['--kind=portable', '--repo', 'owner/repo', '--dry-run']), {kind: 'portable', repo: 'owner/repo', 'dry-run': true});
@@ -126,14 +125,7 @@ test('append assets without overwriting files or changing existing release metad
 
 async function publishFixture(t) {
   const {directory, current} = await versionFixture(t);
-  const git = args => execFileSync('git', args, {cwd: directory, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']}).trim();
-  git(['init', '-b', 'release-test']);
-  git(['config', 'user.name', 'Release Test']);
-  git(['config', 'user.email', 'release@example.invalid']);
-  git(['config', 'commit.gpgsign', 'false']);
-  git(['config', 'tag.gpgsign', 'false']);
-  git(['config', 'core.autocrlf', 'false']);
-  git(['config', 'core.hooksPath', '.git/empty-hooks']);
+  const git = initGitFixture(directory);
   await writeFile(join(directory, '.gitignore'), 'release/\n');
   git(['add', '.']);
   git(['commit', '-m', 'Initial fixture']);
@@ -152,7 +144,7 @@ async function publishFixture(t) {
       if (args[0] === 'commit' && state.changeDuringCommit) {
         // Simulate a hook staging extra content into the release commit.
         writeFileSync(join(directory, '.gitignore'), 'release/\n# hook edit\n');
-        execFileSync('git', ['add', '.gitignore'], {cwd: directory});
+        git(['add', '.gitignore']);
       }
       return git(args);
     }
@@ -224,8 +216,8 @@ test('macOS without Rosetta uses the host CPU; explicit targets, npm, Windows an
   const cases = [
     {platform: 'darwin', arch: 'arm64', args: [], target: 'arm64', probes: 1},
     {platform: 'darwin', arch: 'x64', args: [], target: 'x64', probes: 1},
-    {platform: 'darwin', arch: 'arm64', args: ['--arch', 'x64'], target: 'x64', probes: 0},
-    {platform: 'darwin', arch: 'arm64', args: ['--arch', 'arm64'], target: 'arm64', probes: 0},
+    {platform: 'darwin', arch: 'arm64', args: ['--arch', 'x64'], target: 'x64', probes: 0, asset: 'macos-x64', otherAsset: 'macos-arm64'},
+    {platform: 'darwin', arch: 'arm64', args: ['--arch', 'arm64'], target: 'arm64', probes: 0, asset: 'macos-arm64', otherAsset: 'macos-x64'},
     {platform: 'darwin', arch: 'arm64', args: ['--kind', 'npm'], probes: 0},
     {platform: 'win32', arch: 'x64', args: [], target: 'x64', probes: 0},
     {platform: 'linux', arch: 'x64', args: [], target: 'x64', probes: 0},
@@ -241,8 +233,14 @@ test('macOS without Rosetta uses the host CPU; explicit targets, npm, Windows an
     }});
     assert.equal(probes, scenario.probes);
     const builds = state.output.filter(line => line.startsWith('npm run package:portable'));
+    const output = state.output.join('\n');
     assert.equal(builds.length, scenario.target ? 1 : 0);
     if (scenario.target) assert.ok(builds[0].startsWith(`npm run package:portable -- --arch ${scenario.target}\n`));
+    if (scenario.asset) {
+      assert.ok(output.includes(`npm run test:portable -- --arch ${scenario.target}`));
+      assert.ok(output.includes(`release/portable/${scenario.asset}`));
+      assert.ok(!output.includes(scenario.otherAsset));
+    }
     assert.deepEqual(state.calls, []);
     assert.deepEqual(state.npmCalls, []);
   }
@@ -326,18 +324,6 @@ test('Linux host builds, verifies and appends its headless tarball for the host 
     `line-bridge-${current}.tgz`,
   ]);
   assert.equal(git(['rev-parse', 'HEAD']), initial);
-});
-
-test('Intel macOS dry-run selects matching build, smoke and asset paths without side effects', async t => {
-  const {state, dependencies} = await publishFixture(t);
-  await main(['--arch', 'x64', '--dry-run'], {...dependencies, platform: 'darwin', arch: 'arm64'});
-  assert.deepEqual(state.calls, []);
-  assert.deepEqual(state.npmCalls, []);
-  const output = state.output.join('\n');
-  assert.ok(output.includes('npm run package:portable -- --arch x64'));
-  assert.ok(output.includes('npm run test:portable -- --arch x64'));
-  assert.ok(output.includes('release/portable/macos-x64'));
-  assert.ok(!output.includes('macos-arm64'));
 });
 
 test('selected Intel target reaches build and smoke before append; all does not pass CPU options to npm packaging', async t => {

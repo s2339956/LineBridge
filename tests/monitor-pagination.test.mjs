@@ -5,7 +5,6 @@ import {SQUARE_BASELINE_PAGE_DELAY_MS,SQUARE_BASELINE_MAX_PAGES,SQUARE_BASELINE_
 
 const INTERVAL=60000;
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 const control={type:6,eventStatus:1,payload:{}};
 const message=id=>({type:0,eventStatus:1,payload:{receiveMessage:{squareMessage:{message:{id,text:`synthetic ${id}`}}}}});
 function fixture(t,driver,{mockClock=true,...options}={}){
@@ -38,7 +37,7 @@ test('advancing busy baseline pages drain quickly without archiving history, the
 });
 
 test('an empty tail with sticky opaque continuation finishes baseline only after ACK and then uses normal live cadence',async t=>{
-  const ack=deferred(),requests=[],saved=[];let writes=0,durable;t.after(()=>ack.resolve());
+  const ack=Promise.withResolvers(),requests=[],saved=[];let writes=0,durable;t.after(()=>ack.resolve());
   const driver={storage:{get:async()=>undefined,set:async(_key,value)=>{saved.push(value);if(++writes===1)await ack.promise;durable={...value};}},client:{square:{fetchSquareChatEvents:async options=>{
     requests.push(options);return requests.length===1?{events:[],syncToken:'empty-tail',continuationToken:'synthetic-sticky-token'}:{events:[message('new-after-empty-tail')],syncToken:'live-after-tail',continuationToken:'synthetic-sticky-token'};
   }}}};
@@ -79,7 +78,7 @@ test('baseline elapsed-time budget includes slow requests and yields before the 
 });
 
 test('crossing the burst deadline during the short page delay prevents another request until the regular interval',async t=>{
-  const firstPage=deferred(),response={events:[control],syncToken:'slow-first'};let polls=0;t.after(()=>firstPage.resolve(response));
+  const firstPage=Promise.withResolvers(),response={events:[control],syncToken:'slow-first'};let polls=0;t.after(()=>firstPage.resolve(response));
   const driver={storage:{get:async()=>undefined,set:async()=>{}},client:{square:{fetchSquareChatEvents:()=>++polls===1?firstPage.promise:Promise.resolve({events:[control],syncToken:`next-${polls}`})}}};
   const {monitor,states}=fixture(t,driver);await flush();assert.equal(polls,1);
   t.mock.timers.tick(SQUARE_BASELINE_BURST_MS-100);firstPage.resolve(response);await flush();assert.equal(states.at(-1).ready,false);
@@ -109,7 +108,7 @@ test('duplicate historical events across advancing and unchanged baseline cursor
 });
 
 test('a terminal empty page cannot renew prior success or ready state before its durable ACK',async t=>{
-  const ack=deferred(),requests=[];let writes=0,durable;t.after(()=>ack.resolve());
+  const ack=Promise.withResolvers(),requests=[];let writes=0,durable;t.after(()=>ack.resolve());
   const driver={storage:{get:async()=>undefined,set:async(_key,value)=>{if(++writes===2)await ack.promise;durable={...value};}},client:{square:{fetchSquareChatEvents:async options=>{
     requests.push(options);return requests.length===1?{events:[control],syncToken:'acknowledged-baseline'}:{events:[],syncToken:'unacknowledged-ready'};
   }}}};
@@ -134,7 +133,7 @@ test('restart from a durably saved unready checkpoint continues to discard histo
 });
 
 test('pending and failed baseline ACKs prevent progress; retry uses the last durable cursor before resuming the burst',async t=>{
-  const ack=deferred(),requests=[];let writes=0,durable={syncToken:'durable-start',ready:false};t.after(()=>ack.resolve());
+  const ack=Promise.withResolvers(),requests=[];let writes=0,durable={syncToken:'durable-start',ready:false};t.after(()=>ack.resolve());
   const driver={storage:{get:async()=>durable,set:async(_key,value)=>{if(++writes===1)await ack.promise;durable={...value};}},client:{square:{fetchSquareChatEvents:async options=>{
     requests.push(options);return {events:[message('discarded-history')],syncToken:'candidate'};
   }}}};
@@ -150,7 +149,7 @@ test('stop cancels the short baseline delay and a late checkpoint cannot publish
   let polls=0;
   const first=fixture(t,{storage:{get:async()=>undefined,set:async()=>{}},client:{square:{fetchSquareChatEvents:async()=>({events:[control],syncToken:`page-${++polls}`})}}});
   await flush();first.monitor.stop();await first.room.task;t.mock.timers.tick(INTERVAL);await flush();assert.equal(polls,1);
-  const ack=deferred();t.after(()=>ack.resolve());
+  const ack=Promise.withResolvers();t.after(()=>ack.resolve());
   const second=fixture(t,{storage:{get:async()=>({syncToken:'unready',ready:false}),set:()=>ack.promise},client:{square:{fetchSquareChatEvents:async()=>({events:[],syncToken:'would-be-ready'})}}},{mockClock:false});
   await flush();const beforeStop=second.states.length;second.monitor.stop();ack.resolve();await second.room.task;
   assert.equal(second.states.length,beforeStop);assert.ok(second.states.every(state=>state.lastSuccessAt===null));assert.ok(second.states.every(state=>state.ready===false));
