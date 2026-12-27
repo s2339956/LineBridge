@@ -1,20 +1,13 @@
 import assert from 'node:assert/strict';
 import {seedSyntheticMonitor} from './synthetic-monitor-fixture.mjs';
-import {spawn} from 'node:child_process';
-import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join,resolve,sep} from 'node:path';
-import {once} from 'node:events';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-const root=process.cwd(),data=mkdtempSync(join(tmpdir(),'linebridge-test-'));
-const admin='http://127.0.0.1:4510',gateway='http://127.0.0.1:4511';
-const service=spawn(process.execPath,[join(root,'bin/linebridge.mjs'),'serve'],{cwd:root,env:{...process.env,LINE_BRIDGE_TRUST_LOCAL: "1",LINE_BRIDGE_DATA:data,LINE_BRIDGE_ADMIN_PORT:'4510',LINE_BRIDGE_GATEWAY_PORT:'4511'},stdio:'ignore',windowsHide:true});
-let client;
+import {startSmokeService} from './smoke-service.mjs';
+let service,client;
 try{
-  for(let i=0;i<100;i++){try{if((await fetch(`${gateway}/health`)).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
-  const page=await fetch(admin),cookie=page.headers.get('set-cookie').split(';')[0];assert.equal(page.status,200);assert.match(await page.text(),/LineBridge/);
-  const call=async(path,method='GET',value)=>{const response=await fetch(`${admin}/admin${path}`,{method,headers:{Cookie:cookie,Origin:admin,'X-Line-Bridge':'dashboard','Content-Type':'application/json'},...(value?{body:JSON.stringify(value)}:{})});const data=await response.json();assert.equal(response.ok,true,JSON.stringify(data));return data;};
+  service=await startSmokeService({prefix:'linebridge-test-',trustLocal:true});const {data,gateway,call}=service;
   const account=await call('/accounts','POST',{label:'migration test',kind:'demo'}),id=account.id;
   assert.deepEqual((await call('/state')).accounts[0].localAccess,{read:true,send:false});await call(`/accounts/${id}/local-access`,'PUT',{read:true,send:true});
   seedSyntheticMonitor(data,id);await call(`/accounts/${id}/monitor`,'POST',{enabled:true});
@@ -37,6 +30,5 @@ try{
   assert.equal(readFileSync(join(data,'bridge.sqlite-wal')).includes(Buffer.from('synthetic-integration-message')),false);
   console.log('Node HTTP + official MCP client: token-free local setup, live permissions, encrypted inbox, send replay and token revocation passed. All sends were synthetic.');
 }finally{
-  await client?.close().catch(()=>{});service.kill();if(service.exitCode===null)await once(service,'exit');
-  const target=resolve(data),parent=resolve(tmpdir())+sep;if(!target.startsWith(parent)||!target.slice(parent.length).startsWith('linebridge-test-'))throw new Error('Refusing unsafe test cleanup');rmSync(target,{recursive:true,force:true});
+  await client?.close().catch(()=>{});await service?.close();
 }

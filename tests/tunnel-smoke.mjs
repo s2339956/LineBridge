@@ -1,19 +1,12 @@
 // Explicit live Cloudflare smoke check. Uses a disposable, synthetic-only database.
 import assert from 'node:assert/strict';
 import {seedSyntheticMonitor} from './synthetic-monitor-fixture.mjs';
-import {spawn} from 'node:child_process';
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join,resolve,sep} from 'node:path';
-import {once} from 'node:events';
 import {lookup,Resolver} from 'node:dns/promises';
 import {request as httpsRequest} from 'node:https';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-const root=process.cwd(),data=mkdtempSync(join(tmpdir(),'linebridge-tunnel-test-'));
-const admin='http://127.0.0.1:4520',gateway='http://127.0.0.1:4521';
-const service=spawn(process.execPath,[join(root,'bin/linebridge.mjs'),'serve'],{cwd:root,env:{...process.env,LINE_BRIDGE_DATA:data,LINE_BRIDGE_ADMIN_PORT:'4520',LINE_BRIDGE_GATEWAY_PORT:'4521'},stdio:'ignore',windowsHide:true});
-let call,client;
+import {startSmokeService} from './smoke-service.mjs';
+let service,client;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function dohFetchFor(hostname) {
   let address;
@@ -36,9 +29,7 @@ async function dohFetchFor(hostname) {
   };
 }
 try {
-  for(let i=0;i<100;i++){try{if((await fetch(`${gateway}/health`)).ok)break;}catch{}await wait(100);}
-  const page=await fetch(admin),cookie=page.headers.get('set-cookie').split(';')[0];
-  call=async(path,method='GET',value)=>{const res=await fetch(`${admin}/admin${path}`,{method,headers:{Cookie:cookie,Origin:admin,'X-Line-Bridge':'dashboard','Content-Type':'application/json'},...(value?{body:JSON.stringify(value)}:{})});const result=await res.json();assert.equal(res.ok,true,JSON.stringify(result));return result;};
+  service=await startSmokeService({prefix:'linebridge-tunnel-test-'});const {data,call}=service;
   const account=await call('/accounts','POST',{label:'synthetic tunnel check',kind:'demo'});
   seedSyntheticMonitor(data,account.id);await call(`/accounts/${account.id}/monitor`,'POST',{enabled:true});
   await call(`/accounts/${account.id}/chats/demo-group/messages`,'POST',{text:'tunnel multilingual 會議 مرحبا 🦜',idempotencyKey:'tunnel-synthetic-0001'});
@@ -70,7 +61,5 @@ try {
   assert.equal(stopped.connected,false);assert.equal(stopped.url,null);assert.equal(stopped.hostname,'');
   console.log('Live Quick Tunnel: HTTPS ready, unauthenticated API denied, scoped API and JSON MCP multilingual archive search work, dashboard unavailable, stop clears URL. Synthetic accounts only.');
 } finally {
-  await client?.close().catch(()=>{});if(call)await call('/tunnel/stop','POST',{}).catch(()=>{});
-  service.kill();if(service.exitCode===null)await once(service,'exit');
-  const target=resolve(data),parent=resolve(tmpdir())+sep;if(!target.startsWith(parent)||!target.slice(parent.length).startsWith('linebridge-tunnel-test-'))throw new Error('Refusing unsafe cleanup');rmSync(target,{recursive:true,force:true});
+  await client?.close().catch(()=>{});await service?.close();
 }

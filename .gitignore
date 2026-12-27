@@ -24,3 +24,7 @@ server.pid
 *-preview.png
 *-preview.jpg
 cloudflare-*.png
+
+# 本機工作帳本與驗收紀錄不進入發行內容。
+/LEDGER.md
+/dev-notes/ledger-archive/
