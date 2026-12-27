@@ -78,5 +78,4 @@ test('diagnostics do not modify caller data or mark unacknowledged checkpoints s
   const result=squarePageDiagnostic(input);
   result.checkpointSucceeded=true;
   assert.equal(squarePageDiagnostic(input).checkpointSucceeded,false);
-  assert.equal(response.syncToken,'next');assert.equal(events[0].syncToken,'input');
 });

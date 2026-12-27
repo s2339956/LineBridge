@@ -51,7 +51,6 @@ async function main(){
   if(process.argv.some(arg=>/^--password(=|$)/.test(arg)))throw invalidInput('Never put a password on the command line. Run linebridge login without it for a hidden prompt, or use --password-stdin.');
   const {values,positionals}=parseArgs({allowPositionals:true,options:{'data-dir':{type:'string'},'admin-port':{type:'string'},'gateway-port':{type:'string'},'require-token':{type:'boolean'},'trust-local':{type:'boolean'},instance:{type:'string'},'timeout-ms':{type:'string'},resume:{type:'boolean'},account:{type:'string'},email:{type:'string'},'password-stdin':{type:'boolean'},version:{type:'boolean'},help:{type:'boolean'}}});
   if(values.help){console.log(help);return;}if(values.version){console.log(VERSION);return;}
-  if(!['win32','darwin','linux'].includes(process.platform))throw new Error('LineBridge supports Windows, macOS and Linux.');
   if(Number(process.versions.node.split('.')[0])<24)throw new Error('LineBridge requires Node.js 24 or newer.');
   const command=positionals[0]??'serve';if(positionals.length>1||!['serve','tray','status','stop','shutdown','login'].includes(command))throw new Error('Use linebridge serve, tray, status, stop, shutdown or login. See --help.');
   const loginOptions=['account','email','password-stdin'];

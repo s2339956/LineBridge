@@ -119,7 +119,6 @@ export class ProtocolWorker {
     if(!child)return Promise.resolve();
     this.drainPromise=new Promise((resolve,reject)=>{
       child.once('close',(code)=>{
-        if(this.child===child)this.child=null;
         this.events.clear();
         if(code===0&&this.drained&&!this.drainIncomplete)resolve();else reject(new HubError(503,'worker_drain_failed','The LINE worker did not confirm a complete drain.'));
       });

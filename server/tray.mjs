@@ -60,8 +60,6 @@ try{
       catch{emit('error','Maintenance state could not be verified.');emit('quit');await close();}
       finally{checking=false;}
     },1000);
-  }
-  if(!closing){
     let state=await command('status');
     if(state.status==='unavailable'){
       // A crash/reboot can leave service.json behind. Only recover when its PID

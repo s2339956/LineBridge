@@ -32,7 +32,6 @@ function compareVersions(left, right) {
 
 export function nextVersion(current, bump) {
   const {numbers: [major, minor, patch], pre} = parseVersion(current);
-  validateBump(bump);
   const version = bump === 'major' ? `${major + Number(minor > 0 || patch > 0 || !pre.length)}.0.0`
     : bump === 'minor' ? `${major}.${minor + Number(patch > 0 || !pre.length)}.0`
     : bump === 'patch' ? `${major}.${minor}.${patch + Number(!pre.length)}` : bump;

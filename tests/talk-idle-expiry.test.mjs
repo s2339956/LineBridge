@@ -42,7 +42,6 @@ test('a held empty Talk HTTP 410 confirmed by the latest revision is an idle exp
   assert.ok(!f.states.some(s=>s.status==='retrying'));
   // The unchanged cursor is durably saved, exactly like an empty sync page.
   assert.deepEqual(f.saved,[['monitor.talk',{revision:5n,globalRev:0,individualRev:0}]]);
-  // Health reports a healthy receiver instead of a sticky retrying state.
   const store=new Store(':memory:');t.after(()=>store.close());const account=store.addAccount('Synthetic','line','IOSIPAD');
   store.putChat(account.id,{id:'c-group',name:'Group',kind:'group'});store.designate(account.id,'c-group',true);store.setSetting(`monitor:${account.id}`,true);
   const health=monitorStatus(store,account.id,{talk:state});assert.equal(health.health,'healthy');assert.equal(health.status,'running');
