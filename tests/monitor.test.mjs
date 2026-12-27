@@ -54,9 +54,9 @@ test('listener discards undesignated messages before decryption and waits for st
   const decrypted=[],saved=[],captured=[],resolved=[];let monitor;
   const driver={storage:{get:async()=>({revision:1,globalRev:0,individualRev:0}),set:async(k,v)=>{saved.push([k,v]);monitor.stop();}},client:{profile:{mid:'self'},talk:{sync:async()=>({operationResponse:{operations:[{type:'RECEIVE_MESSAGE',revision:2,message:{id:'private',from:'person',to:'excluded',text:'private'}},{type:26,revision:3,message:{id:'allowed',from:'person',to:'chosen',text:'visible'}}]}})},e2ee:{decryptE2EEMessage:async raw=>{decrypted.push(raw.id);return raw;}}}};
   let acknowledge;const ack=new Promise(resolve=>{acknowledge=resolve;});
-  driver.resolveMessageNames=async(chat,messages)=>{resolved.push(chat.id);return messages.map(m=>({...m,senderName:'Contact alias'}));};
+  driver.cachedTalk=message=>{resolved.push(message.id);return {...message,senderName:'Contact alias'};};
   monitor=new LiveMonitor(driver,()=>{},async(id,message)=>{captured.push([id,message]);await ack;});monitor.update([{id:'chosen',kind:'group'}]);
-  try{await new Promise(resolve=>setTimeout(resolve,1100));assert.deepEqual(decrypted,['allowed']);assert.deepEqual(resolved,['chosen']);assert.equal(captured[0][1].senderName,'Contact alias');assert.equal(captured[0][0],'chosen');assert.equal(saved.length,0);acknowledge();await new Promise(resolve=>setTimeout(resolve,50));assert.equal(saved[0][1].revision,3);}
+  try{await new Promise(resolve=>setTimeout(resolve,1100));assert.deepEqual(decrypted,['allowed']);assert.deepEqual(resolved,['allowed']);assert.equal(captured[0][1].senderName,'Contact alias');assert.equal(captured[0][0],'chosen');assert.equal(saved.length,0);acknowledge();await new Promise(resolve=>setTimeout(resolve,50));assert.equal(saved[0][1].revision,3);}
   finally{acknowledge();monitor.stop();}
 });
 

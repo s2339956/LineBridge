@@ -116,7 +116,7 @@ for(const heldType of ['capture_ack','storage_ack'])test(`graceful worker drain 
     LineDriver.prototype.login=async function(){this.ready=true;this.client.profile={mid:'synthetic-owner'};
       this.client.talk.sync=async()=>({operationResponse:{operations:[{type:26,revision:2,message:{id:'synthetic-message',to:'synthetic-chat',from:'synthetic-sender',text:'synthetic text'}}]}});return this.client.profile;};
     LineDriver.prototype.decryptMessage=async value=>value;
-    LineDriver.prototype.resolveMessageNames=async(chat,messages)=>messages;
+    LineDriver.prototype.warmTalk=async()=>{};
     await import('./protocol/worker.mjs');`;
   const worker=new ProtocolWorker(store,vault,(id,chat,message)=>capture(store,vault,id,chat,message));
   const child=startSource(t,worker,source);

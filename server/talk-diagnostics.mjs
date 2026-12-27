@@ -13,6 +13,11 @@ const progress=z.object({
 });
 
 export function recordTalkProgress(runtime,value){
+  if(typeof value?.warming==='boolean'&&runtime.talkDiagnostics){
+    const d=runtime.talkDiagnostics;d.warming=value.warming;
+    if(!d.warming&&ms.safeParse(value.nameLookupMs).success)d.nameLookupMs=value.nameLookupMs;
+    return;
+  }
   const parsed=progress.safeParse(value);if(!parsed.success)return;
   const {phase,elapsedMs=0,round}=parsed.data;
   const d=runtime.talkDiagnostics??={recent:[]};

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EnvHttpProxyAgent } from 'undici';
 import { LineDriver, squareMessages, joinedSquareRooms, discoveryErrorCode } from '../server/drivers.mjs';
 test('monitor cancellation scopes SDK fetches and preserves request deadlines and concurrent account RPCs',async t=>{
@@ -44,6 +45,40 @@ test('token refresh is shared by concurrent calls and keeps LINE’s rotated ref
   await new Promise(resolve=>setImmediate(resolve));assert.equal(saved.get('bridge.authToken'),'access-1');
   await driver.client.auth.tryRefreshToken();assert.deepEqual(spent,['issued-at-login','rotated-1']);assert.equal(saved.get('refreshToken'),'rotated-2');
   saved.delete('refreshToken');await assert.rejects(driver.client.auth.tryRefreshToken(),{name:'RefreshError'});assert.equal(spent.length,2);
+});
+test('shared token refresh survives its starter cancellation but remains bound to driver stop',async t=>{
+  const saved=new Map([['refreshToken','issued-at-login']]),storage={get:async key=>saved.get(key),set:async(key,value)=>saved.set(key,value)};
+  const requests=[],gates=[];
+  const driver=new LineDriver({device:'IOSIPAD'},storage,{fault:()=>{}},{fetch:(_url,{signal})=>{
+    const gate=Promise.withResolvers();requests.push(signal);gates.push(gate);
+    return new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason),{once:true});gate.promise.then(()=>resolve(new Response()));});
+  }});t.after(()=>driver.stop());
+  let refreshes=0;
+  driver.client.auth.refresh=async({request})=>{
+    refreshes++;await driver.client.fetch(new Request('https://synthetic.invalid/refresh'));
+    return {accessToken:`access-${refreshes}`,refreshToken:`rotated-${refreshes}`};
+  };
+  const starter=new AbortController(),peer=new AbortController();
+  const first=driver.monitorRequest(starter.signal,()=>driver.client.auth.tryRefreshToken());
+  const second=driver.monitorRequest(peer.signal,()=>driver.client.auth.tryRefreshToken());
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(refreshes,1);assert.equal(requests.length,1);
+  starter.abort();assert.equal(requests[0].aborted,false);
+  gates[0].resolve();await Promise.all([first,second]);
+  assert.equal(saved.get('refreshToken'),'rotated-1');assert.equal(driver.client.authToken,'access-1');
+  await new Promise(resolve=>setImmediate(resolve));
+  const stopped=driver.client.auth.tryRefreshToken();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(refreshes,2);driver.stop();assert.equal(requests[1].aborted,true);
+  await assert.rejects(stopped,{name:'AbortError'});
+});
+test('Talk alias cache access stays synchronous and warming keeps receiver cancellation scope',async()=>{
+  const driver=Object.create(LineDriver.prototype),signal=new AbortController(),message={senderId:'u123'},cached={senderName:'Friend'};
+  driver.requestSignal=new AsyncLocalStorage();let warmed=false;
+  driver.aliasResolver={cachedTalk:value=>{assert.equal(value,message);return cached;},warmTalk:async(ids,current)=>{
+    assert.deepEqual(ids,['u123']);assert.equal(current,signal.signal);assert.equal(driver.requestSignal.getStore(),signal.signal);warmed=true;
+  }};
+  assert.equal(driver.cachedTalk(message),cached);
+  await driver.warmTalk(['u123'],signal.signal);assert.equal(warmed,true);
+  signal.abort();assert.throws(()=>driver.warmTalk(['u123'],signal.signal),{name:'AbortError'});
 });
 test('expired device authorization requires QR login, while transient failures remain retryable',async()=>{
   const d=Object.create(LineDriver.prototype),error=Object.assign(new Error('private upstream details'),{name:'RequestError',data:{errorCode:'NOT_AUTHORIZED_DEVICE'}});

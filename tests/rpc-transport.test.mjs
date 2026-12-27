@@ -80,9 +80,11 @@ test('HTTP failures are classified before SDK parsing; only 410/429/503 carry bo
 
 test('real LEGY inner 410/429/503 behind outer 200 cannot ACK Talk and enforce Retry-After',async t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-10-07T00:00:00Z')});
+  let monotonic=0;
+  t.mock.method(performance,'now',()=>monotonic);
   for(const status of [410,429,503]){
     let innerStatus=200,calls=0,checkpoints=0;
-    const d=legyDriver(t,frame=>{calls++;return new Response(frame(emptyTalk(d.client),{'x-lc':String(innerStatus),'retry-after':'120','x-secret':'SYNTHETIC_PRIVATE_HEADER'}),{status:200});});
+    const d=legyDriver(t,frame=>{calls++;monotonic+=1;return new Response(frame(emptyTalk(d.client),{'x-lc':String(innerStatus),'retry-after':'120','x-secret':'SYNTHETIC_PRIVATE_HEADER'}),{status:200});});
     assert.deepEqual((await d.client.talk.sync({revision:1,timeout:1000})).operationResponse.operations,[],'the encrypted payload is a valid successful Thrift response');
     innerStatus=status;
     d.storage={get:async()=>({revision:1}),set:async()=>{checkpoints++;}};

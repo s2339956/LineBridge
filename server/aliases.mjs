@@ -29,7 +29,7 @@ export class AliasResolver{
   async bounded(job){
     let timer;try{return await Promise.race([Promise.resolve().then(job),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('alias_timeout')),this.timeout);})]);}finally{clearTimeout(timer);}
   }
-  async lookup(kind,ids){
+  async lookup(kind,ids,canCommit=()=>true){
     if(kind==='openchat'){
       if(typeof this.client.square?.getSquareMembers==='function'){
         try{
@@ -46,9 +46,42 @@ export class AliasResolver{
         })));}finally{accepting=false;}
       }
     }else if(typeof this.client.talk?.getContactsV2==='function'){
-      const response=await this.bounded(()=>this.client.talk.getContactsV2({mids:ids}));
-      for(const [mid,entry] of Object.entries(response.contacts ?? {})){const contact=entry.contact ?? entry,id=contact.mid ?? mid;if(ids.includes(id))this.remember(kind,id,contactName(contact),clean(contact.displayNameOverridden)?'contact_alias':'contact_profile',contact.displayName);}
+      // 取消的暖機不得在排隊後才新增 RPC；既有手動讀取仍可保有提交權。
+      const response=await this.bounded(()=>canCommit()?this.client.talk.getContactsV2({mids:ids}):null);
+      if(!response||!canCommit())return;
+      for(const [mid,entry] of Object.entries(response.contacts ?? {})){const contact=entry.contact ?? entry,id=contact.mid ?? mid;if(ids.includes(id)&&canCommit())this.remember(kind,id,contactName(contact),clean(contact.displayNameOverridden)?'contact_alias':'contact_profile',contact.displayName);}
     }
+  }
+  cachedTalk(message){
+    const senderId=message?.senderId,own=senderId===this.client.profile?.mid?clean(this.client.profile?.displayName):'';
+    const cached=senderId?this.cache.get(this.key('talk',senderId)):null,resolved=cached?.expires>this.now()?cached:null;
+    const name=own||resolved?.name||clean(message?.senderName)||null;
+    return {...message,senderName:name,senderNameSource:name?(own?'account_profile':resolved?.name?resolved.source:message?.senderNameSource||'event'):null,senderNameStatus:name?'resolved':senderId?'unavailable':'system',...(resolved?.profileName?{senderProfileName:resolved.profileName}:{})};
+  }
+  async wait(signal,promise){
+    if(!signal||typeof signal.addEventListener!=='function'){await promise;return true;}
+    if(signal.aborted)return false;
+    let onAbort;
+    const cancelled=new Promise(resolve=>{onAbort=()=>resolve(false);signal.addEventListener('abort',onAbort,{once:true});});
+    try{return await Promise.race([Promise.resolve(promise).then(()=>true),cancelled]);}
+    finally{signal.removeEventListener('abort',onAbort);}
+  }
+  async warmTalk(senderIds,signal){
+    if(!Array.isArray(senderIds))throw new TypeError('senderIds must be an array');
+    if(signal?.aborted)return;
+    if(!await this.wait(signal,this.load()))return;
+    if(signal?.aborted)return;
+    const ids=[...new Set(senderIds.filter(id=>typeof id==='string'&&id&&id!==this.client.profile?.mid))];
+    const unique=ids.filter(id=>{const entry=this.cache.get(this.key('talk',id));return !entry||entry.expires<=this.now();});
+    // 暖機不共用手動讀取的 pending；監聽停止時不能讓手動 read 綁在已取消的 transport。
+    for(let start=0;start<unique.length;start+=BATCH_SIZE){
+      if(signal?.aborted)return;
+      const batch=unique.slice(start,start+BATCH_SIZE),commit=()=>!signal?.aborted;
+      const lookup=Promise.resolve().then(()=>this.lookup('talk',batch,commit)).catch(()=>{});
+      if(!await this.wait(signal,lookup)||!commit())return;
+      for(const id of batch){const entry=this.cache.get(this.key('talk',id));if(!entry||entry.expires<=this.now())this.remember('talk',id,'','unavailable');}
+    }
+    if(!signal?.aborted)await this.save();
   }
   async resolveMessages(chat,messages){
     await this.load();const kind=chat.kind==='openchat'?'openchat':'talk',ids=[];

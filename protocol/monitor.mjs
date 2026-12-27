@@ -66,7 +66,7 @@ export class LiveMonitor {
     this.allowed=new Map(chats.map(c=>[c.id,c]));
     this.square.update(chats);
   }
-  stop(){this.active=false;this.abort.abort();for(const room of this.rooms.values())room.stop();}
+  stop(){this.active=false;this.pendingNames?.clear();this.abort.abort();for(const room of this.rooms.values())room.stop();}
   async done(){await Promise.all([this.talkTask,this.square.task]);}
   retryDelay(attempt,error){return monitorRetryMs(attempt,rpcDiagnostic(error).retryAfterMs,this.random);}
   diagnostic(...args){return pollDiagnostic(...args);}
@@ -92,6 +92,23 @@ export class LiveMonitor {
     const previous=this.pollStates.get(channel);if(!previous)return;
     // Update response metadata without moving attempt/success times or deadlines.
     const state={...previous,pagination};this.pollStates.set(channel,state);this.event('monitor_status',state);
+  }
+  async warmNames(senders){
+    if(!this.active||!this.driver.warmTalk||!senders.size)return;
+    // 留一批待查的識別碼即可。名稱可於讀取時補上，封存與下一輪同步都不等待查詢。
+    const pending=this.pendingNames??=new Map();
+    for(const [id,chatId] of senders)if(pending.size<100)pending.set(id,chatId);
+    if(this.warming)return;
+    this.warming=true;
+    try{
+      while(this.active&&pending.size){
+        const ids=[...pending].filter(([,chat])=>this.allowed.has(chat)).map(([id])=>id);
+        pending.clear();if(!ids.length)break;
+        const start=performance.now();this.reportTalk({warming:true});
+        try{await this.driver.warmTalk(ids,this.abort.signal);}catch{/* 名稱查不到時保留原本的寄件者識別碼。 */}
+        this.reportTalk({warming:false,nameLookupMs:Math.max(0,Math.round(performance.now()-start))});
+      }
+    }finally{this.warming=false;}
   }
   async latestRevision(signal){
     const revision=await this.request(signal,()=>this.driver.client.request.request([],'getLastOpRevision',4,false,'/S4'));
@@ -130,6 +147,7 @@ export class LiveMonitor {
         if(!response||!response.fullSyncResponse&&!response.operationResponse||response.operationResponse?.operations!=null&&!Array.isArray(response.operationResponse.operations))throw Object.assign(new Error('Invalid Talk sync response'),{name:'RequestError'});
         if(!this.active)break;
         round.stats.empty=!response.fullSyncResponse&&!response.operationResponse?.operations?.length;
+        const senders=new Map();
         for(const operation of response.operationResponse?.operations ?? []){
           if(!['SEND_MESSAGE','RECEIVE_MESSAGE',25,26].includes(operation.type)||!operation.message)continue;
           const raw=operation.message,chatId=talkChatId(raw,this.driver.client.profile.mid);
@@ -145,9 +163,10 @@ export class LiveMonitor {
             this.decryptRetry=null;message=normalizeMessage({...raw,text:''},{unavailableReason:'E2EE decryption failed; this message was not exposed.'});
           }
           if(this.active&&this.allowed.has(chatId)&&message.id){
-            stage='resolve_names';if(this.driver.resolveMessageNames)[message]=await this.request(signal,()=>this.driver.resolveMessageNames(this.allowed.get(chatId),[message]));
+            if(this.driver.cachedTalk)try{message=this.driver.cachedTalk(message);}catch{/* 快取損壞不能阻斷收訊。 */}
             stage='capture';round.phase('capture');
-            if(this.active&&this.allowed.has(chatId)){await this.capture(chatId,message);round.captured(message.timestamp);}
+            await this.capture(chatId,message);round.captured(message.timestamp);
+            if(message.senderId&&!message.senderName&&senders.size<100)senders.set(message.senderId,chatId);
           }
         }
         if(!this.active)break;
@@ -158,6 +177,7 @@ export class LiveMonitor {
         await this.driver.storage.set('monitor.talk',next);cursor=next;
         round.finish('success',advanced);
         this.status('talk','running',undefined,true);retries=0;
+        void this.warmNames(senders);
         fastEmpty=!response.fullSyncResponse&&response.operationResponse?.operations?.length===0&&performance.now()-startedAt<1000?fastEmpty+1:0;
         await pause(Math.max(this.talkRearmMs,talkRearmDelayMs(fastEmpty)),signal);
       }catch(failure){

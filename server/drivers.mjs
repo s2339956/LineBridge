@@ -86,10 +86,8 @@ export class LineDriver {
     const certKey = email => `cert:${createHash('sha256').update(String(email)).digest('hex')}`;
     this.client.loginProcess.registerCert = (cert, email) => storage.set(certKey(email), cert);
     this.client.loginProcess.getCert = email => storage.get(certKey(email));
-    // LINE rotates refresh tokens, but the SDK refreshes once per rejected call
-    // and drops the rotated token. Concurrent receivers would spend the same token
-    // and a later refresh would fail, forcing a new QR login. Share one refresh.
-    this.client.auth.tryRefreshToken = () => this.refreshing ??= this.refreshAccess().finally(() => { this.refreshing = null; });
+    // 換發是所有 receiver 共用的 single-flight；不得繼承任一啟動者的取消訊號。
+    this.client.auth.tryRefreshToken = () => this.refreshing ??= this.requestSignal.exit(() => this.refreshAccess()).finally(() => { this.refreshing = null; });
     // Do not attach the library's log event: it includes raw credentials and message bodies.
   }
   async refreshAccess() {
@@ -134,6 +132,9 @@ export class LineDriver {
     }catch(error){throw accountCheckError(error);}
   }
   get aliases(){return this.aliasResolver ??= new AliasResolver(this.client,this.storage);}
+  cachedTalk(message){return this.aliases.cachedTalk(message);}
+  // 暖快取仍屬 receiver 工作，讓取消訊號一路約束底層 SDK RPC。
+  warmTalk(senderIds,signal){return this.monitorRequest(signal,()=>this.aliases.warmTalk(senderIds,signal));}
   async resolveMessageNames(chat,messages){return this.aliases.resolveMessages(chat,messages);}
   async decryptMessage(raw){return existingKeyE2EE(this.client).decryptE2EEMessage(raw);}
   async discover() {

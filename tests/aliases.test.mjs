@@ -62,3 +62,53 @@ test('unsupported Square batch RPC falls back to at most four concurrent single-
   const result=await resolver.resolveMessages({kind:'openchat'},Array.from({length:12},(_,i)=>message('member-'+i)));
   assert.ok(peak<=4);assert.equal(result[11].senderName,'Community member-11');
 });
+
+test('cached Talk names use only the account profile and loaded unexpired aliases',()=>{
+  let reads=0,writes=0,clock=1000;
+  const vault={get:async()=>{reads++;},set:async()=>{writes++;}};
+  const resolver=new AliasResolver({profile:{mid:'self',displayName:' My account '},talk:{getContactsV2:async()=>{throw new Error('I/O must not run');}}},vault,{now:()=>clock});
+  resolver.remember('talk','friend','Saved friend','contact_alias','Public friend');
+  assert.deepEqual(resolver.cachedTalk({...message('friend'),senderName:'Event friend'}),{...message('friend'),senderName:'Saved friend',senderProfileName:'Public friend',senderNameSource:'contact_alias',senderNameStatus:'resolved'});
+  assert.equal(resolver.cachedTalk({...message('self'),senderName:'Event self'}).senderName,'My account');
+  assert.equal(resolver.cachedTalk({...message('unknown'),senderName:'Event name'}).senderName,'Event name');
+  clock+=60*60*1000;
+  assert.equal(resolver.cachedTalk({...message('friend'),senderName:'Event friend'}).senderName,'Event friend');
+  assert.equal(reads,0);assert.equal(writes,0);
+});
+
+test('warmTalk deduplicates IDs, batches lookups and keeps failed IDs negative-cached',async()=>{
+  let calls=0,clock=0;
+  const resolver=new AliasResolver({talk:{getContactsV2:async({mids})=>{calls++;assert.deepEqual(mids,['good','missing']);return {contacts:{good:{contact:{mid:'good',displayName:'Good name'}}}};}}},storage(),{now:()=>clock});
+  await resolver.warmTalk(['good','good','missing']);
+  assert.equal(calls,1);assert.equal(resolver.cachedTalk({...message('good'),senderName:'event'}).senderName,'Good name');
+  assert.equal(resolver.cachedTalk({...message('missing'),senderName:'event'}).senderName,'event');
+  await resolver.warmTalk(['good','missing'],new AbortController().signal);assert.equal(calls,1);
+  clock=60001;await resolver.warmTalk(['missing'],new AbortController().signal);assert.equal(calls,2);
+});
+
+test('cancelled warmTalk stops later batches without negative cache and leaves manual reads running',async()=>{
+  let calls=0,sets=0;const releases=[];
+  const vault={get:async()=>undefined,set:async()=>{sets++;}};
+  const resolver=new AliasResolver({talk:{getContactsV2:async({mids})=>{calls++;await new Promise(resolve=>releases.push(resolve));return {contacts:Object.fromEntries(mids.map(mid=>[mid,{contact:{mid,displayName:mid+' name'}}]))};}}},vault);
+  const controller=new AbortController();
+  const warm=resolver.warmTalk(Array.from({length:101},(_,i)=>'warm-'+i),controller.signal);
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,1);
+  const manual=resolver.resolveMessages({kind:'group'},[message('warm-0')]);
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);
+  controller.abort();await warm;assert.equal(calls,2);assert.equal(sets,0);
+  releases[1]();
+  const result=await manual;assert.equal(result[0].senderName,'warm-0 name');assert.equal(sets,1);
+  releases[0]();await new Promise(resolve=>setImmediate(resolve));assert.equal(calls,2);
+});
+
+test('warmTalk cancellation is isolated per account and does not cancel another resolver',async()=>{
+  let firstRelease,firstCalls=0,secondCalls=0;
+  const firstGate=new Promise(resolve=>{firstRelease=resolve;});
+  const first=new AliasResolver({talk:{getContactsV2:async()=>{firstCalls++;await firstGate;return {contacts:{same:{contact:{mid:'same',displayName:'first'}}}};}}},storage());
+  const second=new AliasResolver({talk:{getContactsV2:async()=>{secondCalls++;return {contacts:{same:{contact:{mid:'same',displayName:'second'}}}};}}},storage());
+  const cancelled=new AbortController(),pending=first.warmTalk(['same'],cancelled.signal);
+  await new Promise(resolve=>setImmediate(resolve));cancelled.abort();await pending;
+  await second.warmTalk(['same'],new AbortController().signal);assert.equal(second.cachedTalk({...message('same'),senderName:'event'}).senderName,'second');
+  firstRelease();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(firstCalls,1);assert.equal(secondCalls,1);assert.equal(first.cachedTalk({...message('same'),senderName:'event'}).senderName,'event');
+});
