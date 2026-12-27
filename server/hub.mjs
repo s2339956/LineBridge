@@ -76,6 +76,10 @@ function sendReceipt(row){
   return {state:'unknown',evidence:'unavailable',notice:'The outcome is unknown and this ledger holds no acceptance evidence. The message may or may not have been delivered: inspect the chat before any further send.'};
 }
 
+function cancelReceiverUpdate(r){
+  clearTimeout(r.receiverTimer);r.receiverTimer=null;r.receiverUpdate=null;
+}
+
 export class Hub {
   constructor(store,vault,driverFactory) {
     Object.assign(this,{store,vault});
@@ -245,7 +249,11 @@ export class Hub {
     if(expectedRevision!==undefined&&expectedRevision!==previousRevision)return this.view(account).monitor;
     const fresh=!this.store.setting(`monitor:${id}`,false),driver=enabled?this.driver(id):this.runtime.get(id)?.driver;
     const revision=previousRevision+1;this.store.setSetting(`monitorRevision:${id}`,revision);
-    const r=this.runtime.get(id);if(r)r.monitorStreams=enabled&&account.kind==='demo'?{demo:{channel:'demo',status:'running'}}:{};
+    const r=this.runtime.get(id);
+    if(r){
+      cancelReceiverUpdate(r);
+      r.monitorStreams=enabled&&account.kind==='demo'?{demo:{channel:'demo',status:'running'}}:{};
+    }
     // false marks a start not yet confirmed; coverage begins when the receiver really starts, possibly at a later reconnect. Written first, so an interrupted enable cannot revive an old time.
     if(enabled&&fresh)this.store.setSetting(`monitorSince:${id}`,false);
     this.store.setSetting(`monitor:${id}`,enabled);if(enabled&&fresh)this.store.setSetting(`talkGap:${id}`,null);
@@ -278,11 +286,14 @@ export class Hub {
   // A failed receiver update retries on its own bounded backoff (5 s doubling to 60 s)
   // until it succeeds or the connection changes; it does not wait for discovery.
   refreshReceiver(id,attempt=0){
-    const r=this.runtime.get(id);if(r){clearTimeout(r.receiverTimer);r.receiverTimer=null;}
-    void Promise.resolve().then(()=>this.updateMonitor(id)).catch(()=>{
-      const current=this.runtime.get(id);if(!current||this.stopping)return;
-      current.monitorStreams={worker:{status:'retrying'}};clearTimeout(current.receiverTimer);
-      current.receiverTimer=setTimeout(()=>{current.receiverTimer=null;if(this.runtime.get(id)===current&&!this.stopping)this.refreshReceiver(id,attempt+1);},Math.min(60000,5000*2**attempt));current.receiverTimer.unref();
+    const r=this.runtime.get(id);if(!r||this.stopping)return;
+    cancelReceiverUpdate(r);
+    // 即使仍是同一條連線，較新的範圍或監聽開關也會取代尚未完成的更新。
+    const generation=r.receiverUpdate=Symbol(),current=()=>this.runtime.get(id)===r&&r.receiverUpdate===generation&&!this.stopping;
+    void Promise.resolve().then(()=>current()&&this.updateMonitor(id)).catch(()=>{
+      if(!current())return;
+      r.monitorStreams={worker:{status:'retrying'}};
+      r.receiverTimer=setTimeout(()=>{if(current())this.refreshReceiver(id,attempt+1);},Math.min(60000,5000*2**attempt));r.receiverTimer.unref();
     });
   }
   async updateMonitor(id){if(this.store.setting(`monitor:${id}`,false)&&this.runtime.get(id)?.driver?.ready)await this.runtime.get(id).driver.updateMonitor?.(this.store.chats(id).filter(c=>c.enabled));}
@@ -647,7 +658,7 @@ export class Hub {
   tokens() {return this.store.tokens().map(({hash,...safe})=>safe);}
   cancelHealth(r) {
     if(!r)return;
-    this.cancelDiscovery(r);clearTimeout(r.reconnectTimer);r.reconnectTimer=null;clearTimeout(r.receiverTimer);r.receiverTimer=null;
+    this.cancelDiscovery(r);clearTimeout(r.reconnectTimer);r.reconnectTimer=null;cancelReceiverUpdate(r);
     clearTimeout(r.healthTimer);r.healthTimer=null;r.healthController?.abort();
     if(r.accountHealth)r.accountHealth.nextRetryAt=null;
   }

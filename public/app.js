@@ -411,7 +411,8 @@ async function refreshMonitorFeed(force=false){
     list.forEach(event=>seenEvents.add(event.sequence));
     feed.querySelectorAll('[data-open-chat]').forEach(el=>el.addEventListener('click',()=>action(async()=>{selectedAccount=id;selectedChat=el.dataset.openChat;chatFilter='all';chatAiFilter='all';chatSearch='';sendAttempt=null;switchTab('accounts');await loadChats();renderAccounts();})));
     monitorVersion=version;
-  }catch(error){if(id===monitorAccount)$('#monitor-feed').innerHTML=`<div class="empty"><span class="empty-icon">${icon('alert')}</span><h3>暫時無法讀取收件匣</h3><p>${escape(error.message)}</p></div>`;}
+  // 失敗不能保留成功版本，否則同版的下一次輪詢會被略過。
+  }catch(error){if(id===monitorAccount){monitorVersion='';$('#monitor-feed').innerHTML=`<div class="empty"><span class="empty-icon">${icon('alert')}</span><h3>暫時無法讀取收件匣</h3><p>${escape(error.message)}</p></div>`;}}
   finally{monitorReading=false;}
 }
 $('#monitor-account').addEventListener('change',()=>{monitorAccount=$('#monitor-account').value;monitorVersion='';$('#monitor-feed').innerHTML='<div class="empty"><span class="spinner"></span></div>';renderMonitoring();action(()=>refreshMonitorFeed(true));});
@@ -423,10 +424,12 @@ $('#monitor-streams').addEventListener('click',event=>{const button=event.target
   toast('已清除提示');});});
 async function readMessages(){
   const accountId=selectedAccount,chatId=selectedChat,chat=chats.find(c=>c.id===chatId),a=state.accounts.find(a=>a.id===accountId);if(!chat)return;
-  if(reading)return;reading=true;const draft=$('#send-form textarea')?.value ?? '';
+  if(reading)return;reading=true;
   try{
     let data,epoch;do{epoch=archiveEpoch;data=await api(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}/messages`);}while(epoch!==archiveEpoch);
     if(accountId!==selectedAccount||chatId!==selectedChat)return;
+    // 先確認仍是原聊天室，再讀取畫面上的最新草稿，避免舊快照覆蓋輸入。
+    const draft=$('#send-form textarea')?.value ?? '';
     const key=`${accountId}\n${chatId}`,first=readerChat!==key;if(first){readerChat=key;seenMessages.clear();chatInfoOpen=false;}
     let previous=null,lastDay='';
     const bubbles=data.messages.map(m=>{
@@ -454,8 +457,9 @@ async function readMessages(){
       action(async()=>{
         const text=form.elements.text.value,button=form.querySelector('button'),feedback=$('#send-feedback');
         button.disabled=true;button.classList.add('sending');feedback.hidden=true;
+        let intent;
         try{
-          const intent=await prepareSendIntent(sendAttempt,accountId,chatId,text,{
+          intent=await prepareSendIntent(sendAttempt,accountId,chatId,text,{
             capability:()=>demo||chat.kind!=='direct'?Promise.resolve({officialAccount:false}):api(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}/text-capability`),
             confirm:()=>accountId===selectedAccount&&chatId===selectedChat&&form.elements.text.value===text&&window.confirm(`這是 LINE 官方帳號。此則訊息僅使用傳輸加密，不使用 Letter Sealing（端對端加密）。
 
@@ -468,15 +472,18 @@ ${text}
           });
           if(!intent||accountId!==selectedAccount||chatId!==selectedChat||form.elements.text.value!==text)return;
           sendAttempt=intent;
-          const result=await api(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}/messages`,{method:'POST',body:JSON.stringify({text,idempotencyKey:sendAttempt.key,...(sendAttempt.acknowledgeOaTransport?{acknowledgeOaTransport:true}:{})})});
-          sendAttempt=null;form.elements.text.value='';toast(result.delivery==='sandbox_only'?'已傳送到沙盒':'已送出');await readMessages();await refresh();
+          const result=await api(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}/messages`,{method:'POST',body:JSON.stringify({text,idempotencyKey:intent.key,...(intent.acknowledgeOaTransport?{acknowledgeOaTransport:true}:{})})});
+          if(sendAttempt?.key===intent.key)sendAttempt=null;
+          // 只清除仍在同帳號聊天室且未被改寫的那份字，保留使用者後來輸入的內容。
+          const liveForm=$('#send-form');if(accountId===selectedAccount&&chatId===selectedChat&&liveForm?.elements.text.value===text)liveForm.elements.text.value='';
+          toast(result.delivery==='sandbox_only'?'已傳送到沙盒':'已送出');await readMessages();await refresh();
         }catch(error){
-          if(['send_preparation_failed','line_send_rejected','oa_transport_acknowledgment_required','send_authorization_revoked'].includes(error.code))sendAttempt=null;
+          if(intent?.key===sendAttempt?.key&&['send_preparation_failed','line_send_rejected','oa_transport_acknowledgment_required','send_authorization_revoked'].includes(error.code))sendAttempt=null;
           feedback.textContent=error.message;feedback.hidden=false;throw error;
         }finally{button.disabled=false;button.classList.remove('sending');sending=false;flushDiscoveredChats();}
       });
     });
-  }catch(error){if(accountId===selectedAccount&&chatId===selectedChat)$('#reader').innerHTML=`<div class="reader-placeholder">${icon('alert')}<span>${escape(error.message)}</span><button class="btn sm danger" data-act="purge-archive">${icon('trash')}刪除本機封存</button></div>`;}finally{reading=false;flushDiscoveredChats();}
+  }catch(error){if(accountId===selectedAccount&&chatId===selectedChat){const target=$('.message-list')||$('#reader');target.innerHTML=`<div class="reader-placeholder">${icon('alert')}<span>${escape(error.message)}</span><button class="btn sm danger" data-act="purge-archive">${icon('trash')}刪除本機封存</button></div>`;}}finally{reading=false;flushDiscoveredChats();}
 }
 
 $('#add-account').addEventListener('click',()=>$('#account-dialog').showModal());

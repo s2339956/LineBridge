@@ -27,6 +27,7 @@ const commandOptions = {
 // Same normalization as the gateway's chat-name filter (NFKC, case- and space-insensitive).
 const nameKey=text=>String(text??'').normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
 const booleans = new Set(['help','credential-stdin','token-stdin','query-stdin','stdin','acknowledge-oa-transport']);
+const RECEIPT_STATES = new Set(['accepted','pending','rejected','unknown','not_found']);
 const FLEX_ISSUES = {invalid_type:'missing or wrong type',invalid_value:'unsupported value',too_big:'too long or too many items',too_small:'empty or too short',unrecognized_keys:'unsupported field',invalid_union:'unsupported type',custom:'must be an https URL'};
 export const HELP = `LineBridge ${VERSION} data client (Node.js 24+, Windows/macOS/Linux)
 
@@ -248,6 +249,8 @@ async function execute(argv,context) {
   const selected=await credentials(values,context);
   const {filter,...call}=request??{};
   const result=await gatewayRequest({...call,url:selected.url,credentials:selected,timeoutMs:context.timeoutMs,fetchImpl:context.fetchImpl});
+  // 回執是完成查詢，不可把畸形或未知狀態誤當成可安全重送的結果。
+  if(command==='receipt' && (Array.isArray(result) || !RECEIPT_STATES.has(result?.state)))throw new ClientError('transport_error','The gateway did not return a usable receipt response. No retry was made.',EXIT.transport);
   if(filter&&Array.isArray(result))return result.filter(c=>(!filter.kind||c?.kind===filter.kind)&&(!filter.name||nameKey(c?.name).includes(filter.name)));
   // An older gateway ignores chatId; its cursor still covers every event it returned.
   if(command==='events'&&chat&&Array.isArray(result?.events))return {...result,events:result.events.filter(e=>e?.chatId===chat)};

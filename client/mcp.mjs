@@ -103,7 +103,8 @@ export class McpGateway {
       if(send && !result.isError){
         const ack=result.content.find(item=>item.type==='text');
         const data=ack && JSON.parse(ack.text);
-        if(!data || typeof data.messageId!=='string' || !data.messageId.trim())throw unknownDelivery();
+        // 同時宣稱成功與錯誤的回覆沒有可重送的確定結論，必須維持未知。
+        if(!data || typeof data.messageId!=='string' || !data.messageId.trim() || data.error!==undefined)throw unknownDelivery();
       }
       return result;
     } catch(error) { throw send && !refusals.has(error) ? unknownDelivery() : safeMcpError(error); }

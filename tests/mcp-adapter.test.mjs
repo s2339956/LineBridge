@@ -51,6 +51,13 @@ test('upstream errors/unknown outcomes remain errors; valid send acknowledgment 
     assert.deepEqual(await gateway.callTool({name:'line_send_message',arguments:{}}),result);assert.equal(count,1);gateway.close();
   }
 });
+test('a contradictory successful send acknowledgment stays delivery_unknown without redispatch',async()=>{
+  for(const error of ['delivery_unknown','scope_denied']){
+    const result={content:[{type:'text',text:JSON.stringify({messageId:'synthetic-id',error})}]};let count=0;
+    const gateway=new McpGateway({...options,mode:'read-send'},{fetchImpl:async(url,init)=>{count++;return Response.json({jsonrpc:'2.0',id:JSON.parse(init.body).id,result});}});gateway.headers={Authorization:'Bearer '+secret};
+    await assert.rejects(gateway.callTool({name:'line_send_message',arguments:{}}),{code:'delivery_unknown'});assert.equal(count,1);gateway.close();
+  }
+});
 test('real HTTP refuses even same-origin redirects and bounds stalled/oversized responses',async t=>{
   let redirected=0;
   const server=createServer((req,res)=>{

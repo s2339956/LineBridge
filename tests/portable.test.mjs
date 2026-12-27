@@ -55,6 +55,8 @@ test('native binaries reject truncated and wrong-architecture executables',()=>{
   assert.throws(()=>verifyExecutable(mach.subarray(0,7),portablePlan('darwin','arm64')),/Mach-O/);
   const elf=Buffer.alloc(20);elf.write('\x7fELF');elf.writeUInt16LE(0x003e,18);
   verifyExecutable(elf,portablePlan('linux','x64'));
+  const invalid=Buffer.from(elf);invalid[0]=0x78;
+  assert.throws(()=>verifyExecutable(invalid,portablePlan('linux','x64')),/ELF/);
   assert.throws(()=>verifyExecutable(elf,portablePlan('linux','arm64')),/ELF/);
   elf.writeUInt16LE(0x00b7,18);verifyExecutable(elf,portablePlan('linux','arm64'));
   assert.throws(()=>verifyExecutable(elf.subarray(0,19),portablePlan('linux','arm64')),/ELF/);

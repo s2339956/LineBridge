@@ -15,6 +15,7 @@ export function verifyExecutable(bytes,plan){
     if(bytes.length<8 || bytes.readUInt32LE(0)!==0xfeedfacf || bytes.readUInt32LE(4)!==cpu)throw new Error(`Expected a macOS ${plan.arch} Mach-O executable.`);
   }else if(plan.platform==='linux'){
     const machine=plan.arch==='arm64'?0x00b7:0x003e;
-    if(bytes.length<20||bytes.toString('ascii',1,4)!=='ELF'||bytes.readUInt16LE(18)!==machine)throw new Error(`Expected a Linux ${plan.arch} ELF executable.`);
+    // ELF 的識別碼包含起始的 0x7f，必須完整比對四個位元組。
+    if(bytes.length<20||bytes.readUInt32BE(0)!==0x7f454c46||bytes.readUInt16LE(18)!==machine)throw new Error(`Expected a Linux ${plan.arch} ELF executable.`);
   }else throw new Error('Unsupported executable platform. Use Windows, macOS or Linux.');
 }

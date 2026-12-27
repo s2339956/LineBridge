@@ -10,8 +10,12 @@ export function validateArchive(files){
   for(const required of ['bin/linebridge.mjs','client/cli.mjs','client/codex.mjs','client/codex-files.mjs','client/mcp.mjs','client/discovery.mjs','client/credentials.mjs','client/request.mjs','client/errors.mjs','CLI.md','CODEX.md','LICENSE','server/main.mjs','server/service-location.mjs','server/store.mjs','protocol/worker.mjs','public/index.html','package.json'])if(!paths.includes(required))throw new Error(`Missing package file: ${required}`);
   return paths;
 }
-// npm 12 keys `npm pack --json` by package name; earlier versions return an array.
-export const packInfo=output=>Object.values(JSON.parse(output))[0];
+// npm 12 以套件名為鍵，舊版回傳陣列。只允許本次唯一的套件，避免默取錯誤項目。
+export function packInfo(output){
+  const entries=Object.values(JSON.parse(output)??{});
+  if(entries.length!==1||entries[0]?.name!=='line-bridge'||!Array.isArray(entries[0].files))throw new Error('Unexpected npm pack metadata.');
+  return entries[0];
+}
 export async function buildPackage(){
   const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),out=join(root,'release','npm');await mkdir(out,{recursive:true});
   const preview=packInfo(npm(['pack','--dry-run','--json','--ignore-scripts'],{cwd:root}));validateArchive(preview.files);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {basename,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
@@ -53,7 +53,7 @@ test('Rosetta detection requires Apple Silicon hardware and working Intel execut
 });
 
 test('stage only current verified artifacts with distinct platform metadata names', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'linebridge-publish-'));
+  const directory = await mkdtemp(join(tmpdir(), 'linebridge-private-publish-'));
   try {
     const plan = releasePlan('native', 'win32', 'x64');
     for (const item of plan) {
@@ -68,7 +68,7 @@ test('stage only current verified artifacts with distinct platform metadata name
     const assets = await stageAssets(plan, '0.6.0', directory);
     assert.equal(assets.length, 3);
     assert.equal(new Set(assets).size, 3);
-    assert.ok(assets.every(path => !path.includes('private')));
+    assert.ok(assets.every(path => !basename(path).includes('private')));
     assert.equal(await readFile(assets[0], 'utf8'), 'portable-windows-x64');
     await assert.rejects(stageAssets(plan, '0.7.0', directory), /Stale/);
     const source = join(directory, plan[0].directory), manifest = join(source, plan[0].manifest);

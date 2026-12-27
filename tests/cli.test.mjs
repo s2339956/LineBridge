@@ -138,6 +138,19 @@ test('sends never retry network failures, malformed replies or delivery_unknown;
   }
   const read=await cli(['accounts'],{fetchImpl:async()=>new Response('bad')});assert.equal(read.code,5);
 });
+test('receipt accepts only documented completed states and never dispatches',async()=>{
+  const args=['receipt','--account','a','--chat','c','--key','receipt-key','--text','synthetic'];
+  for(const expected of [{state:'accepted',receipt:{}},{state:'pending'},{state:'rejected',error:{code:'send_rejected'}},{state:'unknown'},{state:'not_found'}]){
+    let lookups=0,dispatches=0;
+    const result=await cli(args,{fetchImpl:async(url,options)=>{lookups++;if(new URL(url).pathname.endsWith('/messages'))dispatches++;assert.equal(options.method,'POST');return Response.json(expected);}});
+    assert.equal(result.code,0,expected.state);assert.deepEqual(result.json,expected);assert.equal(lookups,1);assert.equal(dispatches,0);
+  }
+  for(const body of [null,[],{},[{state:'accepted'}],{state:'private-unknown-state',notice:'private-message'}]){
+    let lookups=0;
+    const result=await cli(args,{fetchImpl:async()=>{lookups++;return Response.json(body);}});
+    assert.equal(result.code,5);assert.equal(result.json.error,'transport_error');assert.equal(lookups,1);assert.ok(!result.stdout.includes('private'));assert.ok(!result.stderr.includes('private'));
+  }
+});
 test('real HTTP redirects and deadlines are bounded with no second send',async t=>{
   let sends=0,redirectTarget=0;
   const server=createServer((req,res)=>{

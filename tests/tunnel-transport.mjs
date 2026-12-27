@@ -1,6 +1,13 @@
 import {request as httpsRequest} from 'node:https';
 import {Resolver} from 'node:dns/promises';
 import assert from 'node:assert/strict';
+// HTTP 閘道的目錄與 stdio 唯讀子集不同。逐名驗證，避免工具數沒變卻選錯工具。
+export function assertHttpTools({tools}){
+  assert.deepEqual(tools.map(tool=>tool.name).sort(),[
+    'line_get_send_receipt','line_get_version','line_list_accounts','line_list_chats','line_poll_events',
+    'line_read_audio','line_read_image','line_read_messages','line_search_messages','line_send_flex','line_send_message'
+  ]);
+}
 export function nativeFetch(request,hostname,options={}){
   return async(input,init={})=>{
     const original=input instanceof Request?input:null,url=new URL(original?original.url:input);assert.equal(url.hostname,hostname);

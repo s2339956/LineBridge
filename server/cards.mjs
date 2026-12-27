@@ -22,8 +22,13 @@ export function cardContent(raw){
   const kind=cardKind(raw?.contentType);if(!kind)return undefined;
   const m=raw.contentMetadata&&typeof raw.contentMetadata==='object'?raw.contentMetadata:{};
   const altText=clean([m.ALT_TEXT,m.ALTTEXT].find(v=>clean(v))).slice(0,LINE_MAX),lines=[];
-  const source=[m.FLEX_JSON,m.FLEXCONTAINER].find(v=>typeof v==='string'&&v.length<=JSON_MAX);
-  if(source){try{collect(JSON.parse(source),lines,{nodes:0});}catch{}}
+  // 兩種欄名可能同時出現。前者無法解析時才讀備援，不把兩份內容拼接。
+  for(const source of [m.FLEX_JSON,m.FLEXCONTAINER]){
+    if(typeof source!=='string'||!source||source.length>JSON_MAX)continue;
+    let card;try{card=JSON.parse(source);}catch{continue;}
+    if(!card||typeof card!=='object')continue;
+    collect(card,lines,{nodes:0});break;
+  }
   // Text LINE already put on the message wins; the card fields only fill an empty one.
   if(String(raw.text??'').trim())return {text:String(raw.text),card:{kind,...(altText?{altText}:{}),textSource:'message'}};
   let text=[...new Set([altText,...lines].filter(Boolean))].join('\n');const truncated=text.length>TEXT_MAX;if(truncated)text=text.slice(0,TEXT_MAX);

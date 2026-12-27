@@ -45,15 +45,18 @@ Environment: LINE_BRIDGE_DATA, LINE_BRIDGE_ADMIN_PORT, LINE_BRIDGE_GATEWAY_PORT,
 Both listeners bind to 127.0.0.1. Scoped Bearer tokens are required by default.
 Run on your PC and expose only the AI gateway through a tunnel.
 `;
+const invalidInput=message=>Object.assign(new Error(message),{code:'invalid_input'});
+const loginFailure=error=>({status:'error',error:['invalid_input','login_cancelled','password_input_failed'].includes(error?.code)?error.code:error?.code?.startsWith?.('ERR_PARSE_ARGS_')?'invalid_input':'service_unavailable'});
 async function main(){
-  if(process.argv.some(arg=>/^--password(=|$)/.test(arg)))throw new Error('Never put a password on the command line. Run linebridge login without it for a hidden prompt, or use --password-stdin.');
+  if(process.argv.some(arg=>/^--password(=|$)/.test(arg)))throw invalidInput('Never put a password on the command line. Run linebridge login without it for a hidden prompt, or use --password-stdin.');
   const {values,positionals}=parseArgs({allowPositionals:true,options:{'data-dir':{type:'string'},'admin-port':{type:'string'},'gateway-port':{type:'string'},'require-token':{type:'boolean'},'trust-local':{type:'boolean'},instance:{type:'string'},'timeout-ms':{type:'string'},resume:{type:'boolean'},account:{type:'string'},email:{type:'string'},'password-stdin':{type:'boolean'},version:{type:'boolean'},help:{type:'boolean'}}});
   if(values.help){console.log(help);return;}if(values.version){console.log(VERSION);return;}
   if(!['win32','darwin','linux'].includes(process.platform))throw new Error('LineBridge supports Windows, macOS and Linux.');
   if(Number(process.versions.node.split('.')[0])<24)throw new Error('LineBridge requires Node.js 24 or newer.');
   const command=positionals[0]??'serve';if(positionals.length>1||!['serve','tray','status','stop','shutdown','login'].includes(command))throw new Error('Use linebridge serve, tray, status, stop, shutdown or login. See --help.');
-  if((command==='login')!==(values.account!==undefined&&values.email!==undefined)||command!=='login'&&values['password-stdin']!==undefined)throw new Error('login needs --account and --email; --account, --email and --password-stdin are for login only.');
-  if(command==='login'&&['admin-port','gateway-port','require-token','trust-local'].some(key=>values[key]!==undefined))throw new Error('login finds the running service from --data-dir.');
+  const loginOptions=['account','email','password-stdin'];
+  if(command==='login'&&(values.account===undefined||values.email===undefined)||command!=='login'&&loginOptions.some(key=>values[key]!==undefined))throw invalidInput('login needs --account and --email; --account, --email and --password-stdin are for login only.');
+  if(command==='login'&&['admin-port','gateway-port','require-token','trust-local'].some(key=>values[key]!==undefined))throw invalidInput('login finds the running service from --data-dir.');
   if(values.resume&&command!=='serve'||command!=='shutdown'&&(values.instance!==undefined||values['timeout-ms']!==undefined))throw new Error('--resume is for serve; --instance and --timeout-ms are for shutdown.');
   if(command==='shutdown'&&['admin-port','gateway-port','require-token','trust-local'].some(key=>values[key]!==undefined))throw new Error('shutdown uses verified instance metadata. Use --data-dir, --instance and --timeout-ms only.');
   if(command==='tray'){
@@ -83,7 +86,7 @@ async function main(){
   }
   const {maintenance}=await import('../server/maintenance.mjs'),marker=await maintenance(dataDir),maintenanceState=marker?{maintenance:true,instance:marker.service?.instance??null}:{};
   const m=await metadata(dataDir);
-  if(!m||m.runtime!=='node'||!validPort(m.adminPort)||typeof m.instance!=='string'||m.dataDir!==dataDir){console.log(JSON.stringify({status:'stopped',dataDir,...maintenanceState}));return;}
+  if(!m||m.runtime!=='node'||!validPort(m.adminPort)||typeof m.instance!=='string'||m.dataDir!==dataDir){console.log(JSON.stringify(command==='login'?{status:'error',error:'service_stopped'}:{status:'stopped',dataDir,...maintenanceState}));if(command==='login')process.exitCode=1;return;}
   const base=`http://127.0.0.1:${m.adminPort}`;
   const request=(path,options={})=>fetch(`${base}${path}`,{...options,headers:{Connection:'close',...options.headers},redirect:'error',signal:AbortSignal.timeout(7000)});
   let cookie,state;
@@ -95,8 +98,8 @@ async function main(){
       await response.body?.cancel();response=await request('/admin/state',{headers:{Cookie:cookie}});if(!response.ok)throw new Error('No service state.');
       const full=await response.json();state={version:full.version,backend:full.backend,instance:full.instance,authentication:full.gateway?.authentication,accounts:full.accounts?.length};
     }else{if(!response.ok)throw new Error('No service state.');state=await response.json();}
-  }catch{console.log(JSON.stringify({status:'unavailable',dataDir,pid:m.pid,...maintenanceState}));process.exitCode=1;return;}
-  if(state.instance!==m.instance)throw new Error('The service instance has changed. Refusing to stop an unrelated process.');
+  }catch{console.log(JSON.stringify(command==='login'?{status:'error',error:'service_unavailable'}:{status:'unavailable',dataDir,pid:m.pid,...maintenanceState}));process.exitCode=1;return;}
+  if(!state||typeof state!=='object'||Array.isArray(state)||state.instance!==m.instance){if(command==='login'){console.log(JSON.stringify({status:'error',error:'service_unavailable'}));process.exitCode=1;return;}throw new Error('The service instance has changed. Refusing to stop an unrelated process.');}
   if(command==='login'){
     const {readPassword,emailLogin}=await import('../client/email-login.mjs'),password=await readPassword({fromStdin:values['password-stdin']===true});
     const call=async(path,init)=>{const response=await request(path,{...init,headers:{Cookie:cookie,...(init?{Origin:base,'X-Line-Bridge':'dashboard','Content-Type':'application/json'}:{})}});return {ok:response.ok,body:await response.json().catch(()=>null)};};
@@ -117,5 +120,5 @@ if(!['win32','darwin','linux'].includes(process.platform)) {
 } else if(['discover','version','accounts','chats','read','refresh','search','events','send','send-flex','receipt','media','auth'].includes(process.argv[2])) {
   const {runCli}=await import('../client/cli.mjs');process.exitCode=await runCli(process.argv.slice(2));
 } else {
-  try{await main();}catch(error){console.error(error?.code==='EADDRINUSE'?`Port ${error.port??'requested'} is already in use. Check linebridge status. Choose free --admin-port and --gateway-port values; also leave gateway + 1 free for connector health. No ports were changed automatically.`:error?.status?`${error.code}: ${error.message}`:error.message??'LineBridge could not complete the command.');process.exitCode=1;}
+  try{await main();}catch(error){if(process.argv[2]==='login')console.log(JSON.stringify(loginFailure(error)));else console.error(error?.code==='EADDRINUSE'?`Port ${error.port??'requested'} is already in use. Check linebridge status. Choose free --admin-port and --gateway-port values; also leave gateway + 1 free for connector health. No ports were changed automatically.`:error?.status?`${error.code}: ${error.message}`:error.message??'LineBridge could not complete the command.');process.exitCode=1;}
 }

@@ -179,3 +179,18 @@ test('a superseded monitor start does not record coverageSince',async t=>{
   const stop=hub.monitor(id,false);release();await start;await stop;
   assert.equal(hub.view(account).monitor.coverageSince,null);
 });
+
+test('receiver failures cannot override a replacement connection, a newer refresh or a manual restart',async t=>{
+  for(const event of ['reconnect','refresh','restart']){
+    const {hub,account:{id}}=await setup(t);await hub.monitor(id,true);
+    const gate=Promise.withResolvers(),started=Promise.withResolvers();let calls=0;
+    hub.updateMonitor=async()=>{if(++calls===1){started.resolve();await gate.promise;}};
+    hub.refreshReceiver(id);await started.promise;
+    if(event==='reconnect'){hub.disconnect(id);await hub.connect(id);}
+    else if(event==='restart'){await hub.monitor(id,false);await hub.monitor(id,true);}
+    else hub.refreshReceiver(id);
+    const current=hub.runtime.get(id),streams=current.monitorStreams;
+    gate.reject(Error('old receiver'));await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(current.monitorStreams,streams,event);assert.ok(!current.receiverTimer,event);
+  }
+});

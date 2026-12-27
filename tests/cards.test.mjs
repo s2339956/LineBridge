@@ -33,6 +33,12 @@ test('both LINE key spellings, carousels, numeric types and alt-text-only RICH c
   assert.doesNotMatch(JSON.stringify(rich),/invalid|private/);
 });
 
+test('a malformed primary card field cannot hide a valid fallback or merge two cards',()=>{
+  const fallback=JSON.stringify({type:'text',text:'fallback'}),read=first=>normalizeMessage({contentType:'FLEX',contentMetadata:{FLEX_JSON:first,FLEXCONTAINER:fallback}}).text;
+  for(const first of ['', '{', 'null', 'x'.repeat(100001)])assert.equal(read(first),'fallback');
+  assert.equal(read(JSON.stringify({type:'text',text:'first'})),'first');
+});
+
 test('a card with no readable text says so instead of looking like an empty message',()=>{
   for(const raw of [{contentType:'RICH'},{contentType:17,contentMetadata:{DOWNLOAD_URL:'https://obs.invalid/x'}},{contentType:'FLEX',contentMetadata:{FLEX_JSON:'{not json'}}]){
     const message=normalizeMessage({id:'card',...raw});

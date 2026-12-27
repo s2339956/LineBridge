@@ -8,6 +8,7 @@ test('pack metadata is read from both the npm 11 array and the npm 12 object key
   const info={name:'line-bridge',filename:'line-bridge-0.0.0.tgz',files:[]};
   assert.deepEqual(packInfo(JSON.stringify([info])),info);
   assert.deepEqual(packInfo(JSON.stringify({'line-bridge':info})),info);
+  for(const invalid of [null,{},[info,info],[{...info,name:'other'}],[{name:info.name}]])assert.throws(()=>packInfo(JSON.stringify(invalid)),/metadata/);
 });
 test('npm archive contains only the portable application and no desktop, private data or executables',()=>{
   const pack=packInfo(npm(['pack','--dry-run','--json','--ignore-scripts'],{cwd:process.cwd()}));validateArchive(pack.files);
