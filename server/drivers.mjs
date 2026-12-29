@@ -69,7 +69,7 @@ export class LineDriver {
     transport ??= (url, init) => lineFetch(url, { ...init, dispatcher: this.dispatcher });
     this.client = new BaseClient({ device: account.device, storage, legy: { encrypted: 'auto' },
       fetch: async request => {
-        rpcGuard.retainSignal(request.signal);
+        rpcGuard.retainRequest(request);
         const signal = AbortSignal.any([this.abort.signal, request.signal, this.requestSignal.getStore()].filter(Boolean));
         const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer();
         return transport(request.url, { method: request.method, headers: request.headers, body, redirect: request.redirect, signal });

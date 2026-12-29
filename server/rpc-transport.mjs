@@ -9,8 +9,7 @@ export function rpcDiagnostic(error){return error&&typeof error==='object'?{...d
 // telemetry. Nested refresh/retry RPCs keep their own effective SDK deadline.
 export function guardRpcTransport(client,{driverSignal,receiverSignal=()=>undefined,networkTransport='custom'}={}){
   const context=new AsyncLocalStorage(),request=client.request,core=request.requestCore.bind(request);
-  // Node links Request and AbortSignal.any signals weakly. Without a strong
-  // reference, GC during a body read drops the link and the deadline never fires.
+  // Node 24 的取消控制器由 Request 持有。只保留 signal，讀取本文時可能因 GC 而失去逾時通知。
   const active=new Set();
   request.requestCore=function(...args){
     // RPC 失敗耗時不可受系統 wall clock 跳動影響，否則 idle 判定會誤認短請求。
@@ -33,7 +32,7 @@ export function guardRpcTransport(client,{driverSignal,receiverSignal=()=>undefi
         if(meta.responseParse==='invalid_thrift'||meta.responseParse==='invalid_legy')error=new Error('LINE response could not be decoded');
         if(error&&typeof error==='object'&&!diagnostics.has(error))diagnostics.set(error,rpcMetadata({...meta,rpcDurationMs:Math.max(0,performance.now()-started)}));
         throw error;
-      }finally{active.delete(state);state.cleanup?.();}
+      }finally{active.delete(state);state.cleanup?.();state.sdkRequest=state.transportRequest=undefined;}
     });
   };
   function observe(response,layer){
@@ -66,6 +65,8 @@ export function guardRpcTransport(client,{driverSignal,receiverSignal=()=>undefi
   const fetch=client.fetch.bind(client);
   client.fetch=async(...args)=>{
     const state=context.getStore(),signal=args[0]?.signal,receiver=receiverSignal();
+    // LineJS 還會複製一次 Request，兩層都要保留到 RPC 結束。
+    if(state)state.sdkRequest=args[0];
     const signals=[[driverSignal,'driver_stop'],[receiver,'receiver_cancel'],[signal,'rpc_deadline']];
     // Capture the first observed abort, not a guess based on elapsed time.
     const listeners=signals.filter(([s])=>s).map(([s,origin])=>{
@@ -96,5 +97,5 @@ export function guardRpcTransport(client,{driverSignal,receiverSignal=()=>undefi
     try{return readThrift(...args);}
     catch(error){const meta=context.getStore()?.metadata;if(meta)meta.responseParse='invalid_thrift';throw error;}
   };
-  return {retainSignal:signal=>{const state=context.getStore();if(state)state.signal=signal;}};
+  return {retainRequest:request=>{const state=context.getStore();if(state)state.transportRequest=request;}};
 }

@@ -42,8 +42,12 @@ test('a stalled response body still reaches its deadline after garbage collectio
     const d=driver(t,async(_url,{signal})=>new Response(new ReadableStream({start(controller){signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true});}})),encrypted);
     let error;const poll=d.client.talk.sync({revision:1,timeout:100}).catch(e=>{error=e;});
     const collect=setInterval(gc,10);
-    try{await Promise.race([poll,new Promise(resolve=>setTimeout(resolve,2000))]);}finally{clearInterval(collect);}
+    let timer;
+    try{await Promise.race([poll,new Promise(resolve=>{timer=setTimeout(resolve,2000);})]);}
+    finally{clearInterval(collect);clearTimeout(timer);}
     assert.equal(error?.name,'TimeoutError',encrypted?'LEGY':'plain');
+    assert.equal(rpcDiagnostic(error).timeoutOrigin,'rpc_deadline');
+    assert.equal(rpcDiagnostic(error).responseParse,'body_read_failed');
   }
 });
 test('actual SDK plain and LEGY requests retain their deadline, including response body reads',async t=>{
