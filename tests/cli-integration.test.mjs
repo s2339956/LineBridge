@@ -126,3 +126,33 @@ test('CLI send is refused outside sendChatIds while reads and accounts still wor
   const denied=await send('demo-group','cli-scope-001');assert.equal(denied.code,4);assert.equal(denied.json.error,'scope_denied');
   assert.equal((await send('demo-openchat','cli-scope-002')).json.delivery,'sandbox_only');
 });
+
+test('真實 CLI 子程序可透過合成閘道串接事件與封存搜尋篩選',async t=>{
+  const {hub,account,cli}=await fixture(t);
+  // 以 hub.capture 建立同一帳號兩個聊天室的固定序列；全程不呼叫 LINE 或發送流程。
+  const add=(chat,id,fields)=>hub.capture(account.id,chat,{id,senderId:'sender-default',text:id,contentType:'NONE',...fields});
+  const before=add('demo-group','cli-e2e-before',{timestamp:'2026-10-01T00:00:00Z'});
+  const inRange=add('demo-openchat','cli-e2e-range',{timestamp:'2026-10-02T00:00:00Z'});
+  const anchor=add('demo-group','cli-e2e-anchor',{senderId:'sender-target',text:'anchor image',contentType:'IMAGE',timestamp:'2026-10-03T00:00:00Z'});
+  const otherType=add('demo-openchat','cli-e2e-other-type',{senderId:'sender-target',text:'target but none',timestamp:'2026-10-03T12:00:00Z'});
+  const after=add('demo-group','cli-e2e-after',{timestamp:'2026-10-04T00:00:00Z'});
+  const end=add('demo-group','cli-e2e-end',{timestamp:'2026-10-05T00:00:00Z'});
+  assert.ok(before&&inRange&&anchor&&otherType&&after&&end);
+
+  const latest=await cli(['events','--account',account.id,'--latest','3']);
+  assert.equal(latest.code,0);assert.deepEqual(latest.json.events.map(event=>event.message.id),['cli-e2e-other-type','cli-e2e-after','cli-e2e-end']);
+  assert.equal(latest.json.latest,3);assert.equal(latest.json.untrustedContent,true);
+  const followup=add('demo-openchat','cli-e2e-followup',{timestamp:'2026-10-06T00:00:00Z'});
+  const afterLatest=await cli(['events','--account',account.id,'--after',String(latest.json.cursor)]);
+  assert.equal(afterLatest.code,0);assert.deepEqual(afterLatest.json.events.map(event=>event.message.id),['cli-e2e-followup']);assert.equal(afterLatest.json.cursor,followup);
+
+  const timed=await cli(['search','--account',account.id,'--start-time','2026-10-02T00:00:00Z','--end-time','2026-10-05T00:00:00Z']);
+  assert.equal(timed.code,0);assert.deepEqual(timed.json.results.map(result=>result.message.id),['cli-e2e-after','cli-e2e-other-type','cli-e2e-anchor','cli-e2e-range']);
+  const senderAndType=await cli(['search','--account',account.id,'--sender-id','sender-target','--content-type','IMAGE']);
+  assert.equal(senderAndType.code,0);assert.deepEqual(senderAndType.json.results.map(result=>result.message.id),['cli-e2e-anchor']);
+
+  const context=await cli(['search','--account',account.id,'--chat','demo-group','--around',String(anchor),'--radius','1']);
+  assert.equal(context.code,0);assert.equal(context.json.around,anchor);assert.deepEqual(context.json.results.map(result=>result.message.id),['cli-e2e-before','cli-e2e-anchor','cli-e2e-after']);
+  const wrongRoom=await cli(['search','--account',account.id,'--chat','demo-openchat','--around',String(anchor),'--radius','1']);
+  assert.equal(wrongRoom.code,6);assert.deepEqual(wrongRoom.json,{error:'message_not_found',message:'The anchor is not in this chat archive.',status:404});
+});

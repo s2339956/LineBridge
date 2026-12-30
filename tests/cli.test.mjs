@@ -245,3 +245,16 @@ test('chats --name/--kind filter at the gateway and again locally, so an older g
   }
   assert.equal(urls.length,4,'invalid filters fail before any request');
 });
+
+test('最新、純時間、屬性和前後文查詢保留類型，舊服務不得把最早一頁當成最新',async()=>{
+  const calls=[],fetchImpl=async(url,options)=>{calls.push([new URL(url).search,options.body&&JSON.parse(options.body)]);return new Response(JSON.stringify({latest:3,events:[]}));};
+  const start='2026-11-01T00:00:00Z';
+  for(const args of [['events','--account','a','--latest','3'],['search','--start-time',start],['search','--sender-id','sender','--content-type','IMAGE'],['search','--account','a','--chat','c','--around','22','--radius','4']])assert.equal((await cli(args,{fetchImpl})).code,0);
+  assert.equal(calls[0][0],'?latest=3');assert.equal(calls[1][1].startTime,start);assert.ok(!('query' in calls[1][1]));
+  assert.equal(calls[2][1].senderId,'sender');assert.equal(calls[2][1].contentType,'IMAGE');
+  assert.deepEqual(calls[3][1],{accountId:'a',chatId:'c',around:22,radius:4});
+  assert.notEqual((await cli(['events','--account','a','--latest','3'],{fetchImpl:async()=>new Response('{"events":[],"cursor":0}')})).code,0);
+  for(const args of [['events','--account','a','--latest','101'],['events','--account','a','--latest','1','--after','0'],['events','--account','a','--latest','3','--limit','3'],['search'],['search','--sender-id',' '],['search','--content-type','foo bar'],['search','--around','22'],['search','--account','a','--chat','c','--around','22','--radius','26'],['search','--query','q','--radius','3'],['search','--query','q','--around','3','--account','a','--chat','c']]){
+    assert.equal((await cli(args,{fetchImpl:()=>assert.fail(),store:{get:()=>assert.fail()}})).code,2,JSON.stringify(args));
+  }
+});

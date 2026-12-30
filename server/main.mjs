@@ -11,7 +11,7 @@ import {Tunnels} from './tunnels.mjs';
 import {createApps} from './app.mjs';
 import {HubError} from './errors.mjs';
 import {defaultDataDirectory,metadata,validPort} from './service-location.mjs';
-import {lifecycleLease,maintenance,assertResume,verifyMaintenance,writeRecord,MAINTENANCE_FILE} from './maintenance.mjs';
+import {lifecycleLease,maintenance,assertResume,verifyMaintenance,writeRecord,MAINTENANCE_FILE,INCOMPLETE_RESTORE} from './maintenance.mjs';
 export {defaultDataDirectory,metadata,validPort} from './service-location.mjs';
 
 export const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
@@ -47,6 +47,8 @@ export async function startService({dataDir=defaultDataDirectory(),adminPort=Num
   if(!['win32','darwin','linux'].includes(process.platform))throw new Error('LineBridge supports Windows, macOS and Linux.');
   let data=resolve(dataDir);const instance=randomUUID();
   if(![adminPort,gatewayPort,gatewayPort+1].every(validPort)||adminPort===gatewayPort||adminPort===gatewayPort+1)throw new HubError(400,'invalid_ports','Use distinct ports between 1025 and 65534; reserve gateway+1 for connector health.');
+  // 還原若因程序中斷只留下部分檔案，不能由啟動流程補建空資料庫或新金鑰。
+  if(existsSync(join(data,INCOMPLETE_RESTORE)))throw new HubError(409,'restore_incomplete','Restore did not complete. Restore the verified backup into a new directory.');
   await mkdir(data,{recursive:true,mode:0o700});if(process.platform!=='win32')await chmod(data,0o700);
   data=await realpath(data);
   const gate=await lifecycleLease(data);let lock,store,hub,tunnels,apps,initializing,adminServer,gatewayServer,stopPromise;

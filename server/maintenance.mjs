@@ -7,6 +7,7 @@ import {HubError} from './errors.mjs';
 import {validPort} from './service-location.mjs';
 
 export const MAINTENANCE_FILE='maintenance.json';
+export const INCOMPLETE_RESTORE='.linebridge-incomplete';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const fail=(code,message)=>{throw new HubError(409,code,message);};
 export function alive(pid){if(!Number.isInteger(pid)||pid<1)return false;try{process.kill(pid,0);return true;}catch(error){return error.code!=='ESRCH';}}

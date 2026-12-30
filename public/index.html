@@ -65,6 +65,7 @@
         <div class="feed-head">
           <p class="feed-detail" id="monitor-detail"></p>
           <div class="streams" id="monitor-streams"></div>
+          <div class="monitor-rooms" id="monitor-rooms" aria-live="polite"></div>
           <form class="interval" id="refresh-settings-form">
             <label for="refresh-interval">每</label>
             <input id="refresh-interval" name="intervalSeconds" type="number" min="3" max="3600" step="1" value="15" required>
@@ -89,7 +90,7 @@
         <div class="search-field">
           <span class="search-icon" data-icon="search"></span>
           <label class="sr-only" for="archive-query">搜尋文字</label>
-          <input id="archive-query" name="query" type="search" maxlength="200" required autocomplete="off" placeholder="搜尋訊息、片語或 emoji">
+          <input id="archive-query" name="query" type="search" maxlength="200" autocomplete="off" placeholder="關鍵字或片語（選填）">
           <button class="btn primary" id="archive-submit" type="submit">搜尋</button>
         </div>
         <div class="search-filters">
@@ -101,6 +102,12 @@
           <select id="archive-account" class="compact" name="accountId"><option value="">所有帳號</option></select>
           <label class="sr-only" for="archive-chat">聊天室</label>
           <select id="archive-chat" class="compact" name="chatId" disabled><option value="">所有聊天室</option></select>
+        </div>
+        <div class="search-filters">
+          <label class="search-filter-field" for="archive-sender">發送者 ID<input id="archive-sender" name="senderId" type="text" maxlength="150" autocomplete="off" placeholder="輸入訊息中的發送者 ID"></label>
+          <label class="search-filter-field" for="archive-content-type">訊息類型<input id="archive-content-type" name="contentType" type="text" maxlength="48" pattern="[A-Za-z0-9_]{1,48}" list="archive-content-types" autocomplete="off" placeholder="例如 IMAGE"></label>
+          <datalist id="archive-content-types"><option value="NONE"></option><option value="IMAGE"></option><option value="VIDEO"></option><option value="AUDIO"></option><option value="STICKER"></option><option value="FILE"></option><option value="FLEX"></option></datalist>
+          <p class="search-filter-help">至少填寫搜尋文字、開始時間、結束時間、發送者 ID 或訊息類型其中一項；訊息類型可輸入伺服器支援的其他 LINE 類型。</p>
         </div>
         <div class="search-filters search-time" aria-describedby="archive-time-help">
           <label for="archive-start">開始時間（包含）<input id="archive-start" name="startTime" type="datetime-local" step="0.001"></label>

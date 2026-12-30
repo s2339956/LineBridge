@@ -153,7 +153,31 @@ Before stopping, run the old bundle's `status --data-dir DATA_DIR` and privately
 
 ### Stop and copy
 
-Run the **old** launcher's `stop --data-dir DATA_DIR`. Recheck `status --data-dir DATA_DIR` for up to 30 seconds until it reports `stopped`, and confirm the previously recorded service PID has exited before copying. Quit any remaining tray, including one attached to this data directory. The tray's **Stop service and quit** does both; **Quit tray (keep service running)** alone does not stop the service. If status is `unavailable` or shutdown cannot be confirmed, investigate before proceeding. Do not copy a live SQLite database with ordinary file-copy commands.
+Use the built-in backup command when the installed version provides it. First run the **old** launcher's maintenance shutdown and retain the returned JSON:
+
+```sh
+linebridge shutdown --data-dir "/ABSOLUTE/EXISTING_DATA_DIR" --instance "INSTANCE_FROM_STATUS"
+linebridge backup create --data-dir "/ABSOLUTE/EXISTING_DATA_DIR" --output "/ABSOLUTE/NEW_BACKUP_DIRECTORY"
+linebridge backup verify --input "/ABSOLUTE/NEW_BACKUP_DIRECTORY"
+```
+
+Only `shutdown` exit 0 with `status: "stopped"` and `maintenance: true` establishes the drain evidence accepted by `backup create`. The backup command never stops, starts or connects the service and never contacts LINE. It refuses a lifecycle, service or tray lease conflict, an unconfirmed drain, an existing output, linked/special files and nested source/destination paths. Every command emits one sanitized JSON value; keep the non-secret result with the release record, but never upload the backup itself.
+
+Keep backups on a trusted private volume. On macOS and Linux the vault key file can unlock the archive. Windows uses the same user’s DPAPI protection and a private directory ACL. The SHA-256 manifest detects accidental changes but does not authenticate the origin of a backup. Do not restore untrusted copies. Reserve space for the output and separate verification copies on the temporary volume. A restored directory with `.linebridge-incomplete` must be left unused. Repeat the restore into a new directory.
+
+The backup is a private directory containing `manifest.json` and `data/`. The manifest records the source OS, exact relative file list, lengths, private modes and SHA-256 digests. Creation preserves a committed SQLite WAL/SHM set when present, excludes only runtime maintenance/service/tray/PID/lease/log files, and retains persistent connector and migration data. It checks free space before copying, writes files with streaming hashes and removes its incomplete marker only on success. Failed operations may leave a private partial directory with the marker. Inspect it manually and use a new path on retry. A missing or different source OS is rejected before restore.
+
+`backup verify` first checks the root shape, manifest scope, links, file list and every digest. It then copies the data to a separate private temporary directory before opening SQLite, so recovery or checkpoint work cannot modify the backup. Verification requires SQLite integrity and foreign-key checks, two-way equality between message and FTS rowids, and successful decryption of every message, account secret and known encrypted tunnel setting with the bundled vault key. JSON reports `ciphertext: "none"` when no encrypted records exist; it never returns keys, ciphertext or message bodies.
+
+Restore only to a new directory and verify it before starting any bundle:
+
+```sh
+linebridge backup restore --input "/ABSOLUTE/NEW_BACKUP_DIRECTORY" --output "/ABSOLUTE/NEW_RESTORED_DATA_DIRECTORY"
+```
+
+Restore re-verifies the backup, copies the untouched verified file set, checks the restored data through another private SQLite copy and never overlays an existing directory. Move a failed upgraded data directory aside before choosing the new restore path. Use the same computer, OS and user: Windows DPAPI material is user-bound, and cross-OS vaults are not portable. CLI profiles remain separate as described below.
+
+Older releases without `backup` must use the manual procedure below. Run the **old** launcher's `stop --data-dir DATA_DIR`. Recheck `status --data-dir DATA_DIR` for up to 30 seconds until it reports `stopped`, and confirm the previously recorded service PID has exited before copying. Quit any remaining tray, including one attached to this data directory. The tray's **Stop service and quit** does both; **Quit tray (keep service running)** alone does not stop the service. If status is `unavailable` or shutdown cannot be confirmed, investigate before proceeding. Do not copy a live SQLite database with ordinary file-copy commands.
 
 The full data directory includes the following:
 

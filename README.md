@@ -15,6 +15,7 @@
 - **封存搜尋**逐筆讀取候選訊息。滿頁或檢查完 500 筆後，最多多讀一筆判斷是否還有下一頁。即使結果為空，只要 `hasMore` 為真，就用 `nextBefore` 繼續查詢。[搜尋與分頁](SEARCH.md)
 - **Talk 與 OpenChat** 會保存 Talk 同步起點、提示可能漏訊，並區分等待與逾時。OpenChat 歷史訊息須另行開啟。[收訊診斷](CLI.md#receiver-health)
 - **授權與封存管理**支援唯讀設定、分開限制可傳送的聊天室、選用驗證碼遮罩、單一聊天室清除與帳號保留天數。刪除前請先備份。[權限設定](CONNECTIONS.md) · [保留規則](SEARCH.md#archive-retention-limit)
+- **事件與搜尋最佳化**支援最近事件的 `--latest N`（與 `--after`／`--limit` 互斥，結果由舊到新），以及無關鍵字的時間搜尋、精確 `--sender-id`、`--content-type` 與單一帳號／聊天室的 `--around SEQUENCE [--radius 5]`（半徑 1–25；與一般篩選互斥）。單房範圍與深分頁使用最佳化索引。無法解密的訊息數按目前封存計算，舊資料也會校正。[搜尋與分頁](SEARCH.md)
 
 ### 取得並驗證原始碼
 
@@ -164,14 +165,14 @@ node bin/linebridge.mjs status   # 確認 status: running
 
 ## 升級、備份與回復
 
+這個 fork 提供離線工具。先以 `shutdown` 確認維護關閉成功，再用 `backup create` 建立備份、`backup verify` 驗證，必要時用 `backup restore` 還原到全新目錄。備份含 vault 金鑰，請妥善保管，另依作業系統備份 CLI profile。這些備份指令不會自動啟停服務。詳見[離線工具與手動流程](PACKAGING.md#upgrade-backup-and-rollback)。
+
 1. 用舊啟動器執行 `status --data-dir DATA_DIR`，記錄實際版本、**絕對資料路徑**、管理埠、閘道埠、認證方式及既有啟動參數；資料指令使用的 profile 名稱也要保留。未指定資料目錄時先用 `status` 確認，舊安裝可能沿用不同預設路徑，不要猜測。保留舊版完整套件，將已驗證 SHA-256 的新版解壓至另一個目錄。
 2. 支援維護關閉的版本使用 `shutdown --data-dir DATA_DIR --instance STATUS_INSTANCE --timeout-ms 30000`，等待 exit 0 且 `status: stopped, maintenance: true`，確認桌面、服務、worker、埠與資料鎖都已釋放。逾時保留維護標記，可重試，但不可開始覆蓋或複製執行中的 SQLite。第一次從尚未支援此指令的版本升級，仍需一次性執行舊版 `stop` 並退出系統匣。詳見 [CLI 維護交接](CLI.md#維護關閉與更新後恢復)。
 3. 將**整個已停止的資料目錄**複製至新的、受保護且位於來源目錄之外的備份目錄。至少核對 `bridge.sqlite` 與配套的 `vault-key.dpapi`（Windows）或 `vault-key.bin`（macOS／Linux）；若仍有 `bridge.sqlite-wal`／`bridge.sqlite-shm`，一併保留。核對來源與備份的檔案清單、大小及 SHA-256，不要只備份資料庫。Windows CLI profile 在 `%LOCALAPPDATA%/LineBridgeClient` 或 `LINE_BRIDGE_CLIENT_CONFIG`，須另備份其加密檔；macOS CLI profile 位於同一使用者的 Keychain，資料目錄副本不包含它；Linux CLI profile 存於同一使用者的 Secret Service（例如 gnome-keyring），資料目錄副本也不包含它，須以 OS 備份方式處理，無法直接複製檔案。不要匯出明文秘密。下方連結提供 Windows／macOS 複製與驗證指令。
 4. 有維護標記時，先以新版 `serve --resume --require-token --data-dir DATA_DIR --admin-port ADMIN_PORT --gateway-port GATEWAY_PORT` 明確恢復，或在原背景啟動方式的 `serve` 加上 `--resume`；沿用原認證設定。成功啟動才清除標記，之後可用 `tray --data-dir DATA_DIR` 附加系統匣。沿用相同 OS 使用者、資料路徑及埠。`--version` 應符合下載版本；在有限期限內確認 `status` 的實際服務版本、路徑、埠與認證，再以原有 profile 執行 `accounts`／`chats`，確認原有帳號、聊天室、封存與每個串流的健康狀態。雲端連線可能需重新啟動；Quick Tunnel 網址可能改變，須重驗遠端存取。
 5. 升級失敗時先停止新版並確認程序結束，將升級後資料目錄**改名保留**，在原路徑放回完整且已驗證的升級前備份，再以舊版完整套件及原參數啟動。不要把舊資料庫覆蓋進仍含新 WAL 的目錄，也不要讓舊程式直接讀取新版遷移後資料庫。回復會捨棄備份後的訊息、游標、設定及授權變更；若曾更改授權，先核對到期／撤銷狀態與現有 profile，再恢復 AI 存取。
 6. 這是**同一台電腦、同一 OS 使用者**的回復流程。Windows DPAPI、macOS Keychain 與 Linux Secret Service 的憑證不保證搬到另一使用者／電腦後可用，跨 OS vault 也不能直接使用。內建 `backups/before-archive-*.sqlite` 只是特定舊版封存遷移前的資料庫備份，不會每次升級建立，也不含 vault 或 CLI profile，不能代替上述完整備份。
-
-[詳細備份／回復指令與檔案範圍](PACKAGING.md#upgrade-backup-and-rollback)。
 
 ## 即時服務檢查與已授權的復原
 
@@ -218,11 +219,11 @@ CLI_COMMAND events --profile PROFILE_NAME --account ACCOUNT_ID --after AFTER --l
 ```
 
 - **自由文字：**搜尋字詞、訊息內容與 Flex 內容一律經 `--query-file`、`--text-file`、`--payload-file` 或標準輸入傳入，不要放在命令列參數。經 Windows `linebridge.cmd` 啟動時，cmd.exe 會展開參數中的 `%VAR%`、移除引號，甚至執行以 `&` 串接的指令；直接呼叫 discovery 回傳的 `cli.node` 與 `cli.script` 可避開這一層。
-- **確認真正收訊：**`accounts` 的 `connected`／`accountHealth` 只證明帳號驗證。另檢查 `monitor.enabled`、`monitor.health` 與**每個** `monitor.streams` 的 `health`、`lastAttemptAt`、`lastSuccessAt`。以伺服器 `monitor.checkedAt` 與 `staleAfterMs` 判斷新鮮度；目前門檻為更新間隔 + 60,000 ms，新預設 75,000 ms，既存設定可能不同。只有訊息／游標持久保存並確認後才更新成功時間，空輪詢也可成功。HTTP 200、結束代碼 0、單一健康串流或 sandbox 都不足以證明所有 LINE 收訊正常。`gap` 表示仍在收訊，但 LINE 曾以完整同步接續，期間**可能有漏訊息**（`gapAt` 只是偵測時間）；不影響讀取與傳送，在管理頁按「我知道了」即可清除。`monitor.coverageSince` 是本次開啟收訊後接收器實際啟動的時間（`null` 表示未收訊，或在加入此欄位前就已開啟收訊）；此為帳號層級，之後才開放的聊天室只從開放時起算。此時間之前的空白代表未涵蓋，不是沒有訊息。[健康狀態與排錯](CLI.md#receiver-health)。
+- **確認真正收訊：**`accounts` 的 `connected`／`accountHealth` 只證明帳號驗證。另檢查 `monitor.enabled`、`monitor.health` 與**每個** `monitor.streams` 的 `health`、`lastAttemptAt`、`lastSuccessAt`。以伺服器 `monitor.checkedAt` 與 `staleAfterMs` 判斷新鮮度；目前門檻為更新間隔 + 60,000 ms，新預設 75,000 ms，既存設定可能不同。只有訊息／游標持久保存並確認後才更新成功時間，空輪詢也可成功。HTTP 200、結束代碼 0、單一健康串流或 sandbox 都不足以證明所有 LINE 收訊正常。`gap` 表示仍在收訊，但 LINE 曾以完整同步接續，期間**可能有漏訊息**（`gapAt` 只是偵測時間）；不影響讀取與傳送，在管理頁按「我知道了」即可清除。各聊天室的 `monitor.rooms[].coverageSince` 是確認開始涵蓋的時間，與目前收訊健康分開判讀。`null` 或起點前的空白都不能當成沒有訊息。[健康狀態與排錯](CLI.md#receiver-health)。
 - **自動與立即更新：**OpenChat 改為單一帳號事件入口，預設每 15 秒集中查詢並加入 ±20% 抖動，只對已指定房間限量補取。畫面更新預設 15 秒；「監控」頁的「每 … 秒更新」可存為全域 3–3600 秒。既存設定保留，原本存為 60 秒者需在此改為 15。Talk 在持久保存後等 250 毫秒再發長輪詢；連續快速空回應會放慢至最多 5 秒。其 180 秒期限與健康門檻分開，安靜的請求可能先變 `stale`，不等於已逾時。`refresh` 立即讀取指定聊天室，不送已讀回條、不重設游標；上游失敗不以快取假裝成功。集中查詢不保證總請求更少。[同步設計、遷移與流量取捨](CLI.md#central-openchat-sync-and-recovery)。
 - **除錯紀錄：**在「紀錄」頁開啟「除錯紀錄」，可記錄每次畫面更新、LINE 輪詢、帳號驗證及立即更新訊息的狀態、耗時與錯誤類型。預設關閉，設定會保存；關閉後停止新增除錯項目。紀錄不含訊息內容或憑證，共保留最近 2,000 筆活動，頁面顯示最近 80 筆。
 - **有限讀取：**`read`／`refresh` 每頁最多 100 則。Talk 只取近期訊息，OpenChat 歷史預設關閉，只回傳開啟監控後封存的訊息；在帳號頁開啟「讀取 OpenChat 歷史訊息」後，才會向 LINE 讀取，並可用回傳游標往前翻頁。核對 `coverage`、`upstreamError`、本機備援；不能宣稱全部歷史、全部聊天室或 LINE 原生「未讀」。
-- **搜尋與事件分頁：**搜尋只含已封存的可解密文字，不含附件或未捕捉訊息。`hasMore: true` 時維持查詢／篩選，以 `--before NEXT_BEFORE` 繼續，`NEXT_BEFORE` 取自 `nextBefore`；**空結果頁也要繼續**。`events` 保存 `cursor`，下次用 `--after EVENTS_CURSOR`；只需要單一聊天室時加上 `--chat CHAT_ID`，並為它另存一個 cursor。查詢最近事件時，第一次的 `AFTER` 以 `accounts[].monitor.lastSequence` 減去所需筆數（最小 0），不要從 0 開始翻頁。這些指令不會自動持續輪詢或建立 AI 排程。[分頁與結束代碼](CLI.md#commands-and-pagination)、[搜尋限制](SEARCH.md)。
+- **搜尋與事件分頁：**搜尋以已封存資料為範圍，只有關鍵字比對限於可解密文字，不排除其他訊息類型；未捕捉訊息仍不在範圍內。可省略關鍵字按時間搜尋，也可用精確 `--sender-id` 與 `--content-type`。指定同一帳號／聊天室時，`--around SEQUENCE [--radius 5]` 可取中心事件前後範圍（半徑 1–25），且與一般篩選互斥。`events --latest N` 的 N 為 1–100，與 `--after`／`--limit` 互斥，回傳順序為舊到新；保存回傳的 `cursor`，下次用 `--after EVENTS_CURSOR`。`hasMore: true` 時維持查詢／篩選，以 `--before NEXT_BEFORE` 繼續，`NEXT_BEFORE` 取自 `nextBefore`；**空結果頁也要繼續**。單房範圍與深分頁使用最佳化索引。無法解密的訊息數按目前封存計算，舊資料也會校正。這些指令不會自動持續輪詢或建立 AI 排程。[分頁與結束代碼](CLI.md#commands-and-pagination)、[搜尋限制](SEARCH.md)。
 
 資料指令提供 JSON 標準輸出，結果可能含私人聊天內容。MCP 使用閘道 `/mcp` 的無狀態 Streamable HTTP；HTTP 使用 `/api/v1`。同一台 Windows／Mac／Linux 上可用 `linebridge codex preview` → `install`，明確選擇專案或使用者範圍，確認預覽後安裝 Codex MCP；`linebridge mcp` stdio 轉接器沿用既有受保護 profile，不複製 token，預設只開放讀取工具。另提供 `verify` 與需預覽確認的 `uninstall`。[Codex 安裝、驗證與移除](CODEX.md)。這不會替雲端 Dot 註冊直接 MCP 存取。遠端須使用 HTTPS、窄範圍到期 token，必要時加上 Cloudflare Access 憑證；本機精靈 profile 不能透過通道使用。[MCP 用戶端設定與主機限制](CONNECTIONS.md#mcp-client-setup)、[OpenAPI](openapi.json)。
 

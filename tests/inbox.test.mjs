@@ -32,8 +32,12 @@ test('monitor rooms report when each designated chat was last archived, within t
   const msg=(n,text)=>({id:n,senderId:'person',text,timestamp:'2026-10-01T00:00:00Z'});
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-10-03T00:00:00Z')});hub.capture(id,'demo-group',msg('a','one'));
   t.mock.timers.tick(5000);hub.capture(id,'demo-group',msg('b','two'));
-  assert.deepEqual(monitorStatus(store,id).rooms,[{chatId:'demo-openchat',lastCapturedAt:null},{chatId:'demo-group',lastCapturedAt:'2026-10-03T00:00:05.000Z'}]);
-  assert.deepEqual(monitorStatus(store,id,{},'connected',['demo-openchat']).rooms,[{chatId:'demo-openchat',lastCapturedAt:null}]);
+  const rooms=monitorStatus(store,id).rooms;
+  assert.deepEqual(rooms.map(({chatId,lastCapturedAt})=>({chatId,lastCapturedAt})),[{chatId:'demo-openchat',lastCapturedAt:null},{chatId:'demo-group',lastCapturedAt:'2026-10-03T00:00:05.000Z'}]);
+  assert.ok(rooms.every(room=>typeof room.coverageSince==='string'&&Date.parse(room.coverageSince)>0));
+  const scoped=monitorStatus(store,id,{},'connected',['demo-openchat']).rooms;
+  assert.deepEqual(scoped.map(({chatId,lastCapturedAt})=>({chatId,lastCapturedAt})),[{chatId:'demo-openchat',lastCapturedAt:null}]);
+  assert.ok(typeof scoped[0].coverageSince==='string');
   assert.deepEqual(hub.accounts(adminActor)[0].monitor.rooms.map(r=>r.chatId),['demo-openchat','demo-group']);
 });
 test('encrypted inbox only captures designated chats while monitoring; deduplicates and filters revoked chat access',async t=>{

@@ -10,6 +10,7 @@ import {createArchive} from './archive.js';
 import {createDashboard} from './dashboard.js';
 import {createActivity} from './activity.js';
 import {talkDiagnosticMarkup,monitorHealthText,monitorHealthTone} from './talk-status.js';
+import {monitorRoomsMarkup} from './monitor-ui.js';
 import {aiInstructionsCard,renderAiInstructions} from './ai-instructions.js';
 import {copyText,confirmButton,navIndicator} from './ui.js';
 const $=selector=>document.querySelector(selector);
@@ -361,6 +362,7 @@ function renderMonitoring(){
   const talk=streams.find(s=>s.channel==='talk');
   $('#monitor-streams').insertAdjacentHTML('beforeend',talkDiagnosticMarkup(m.talkDiagnostics,escape,talk));
   if(diagnosticsOpen)$('#monitor-streams [data-talk-diagnostics]')?.setAttribute('open','');
+  $('#monitor-rooms').innerHTML=a?monitorRoomsMarkup(m.rooms,escape,short):'';
   if(acknowledging)$('#acknowledge-gap')?.focus();
   if(!a){feedAccount=null;$('#monitor-feed').innerHTML=`<div class="empty"><span class="empty-icon">${icon('pulse')}</span><h3>尚未連接帳號</h3><p>完成設定後，新訊息會出現在這裡。</p><div class="btn-row"><button class="btn primary" data-go="setup">開始設定</button></div></div>`;}
 }
@@ -412,8 +414,8 @@ async function refreshMonitorFeed(force=false){
   const version=JSON.stringify([id,a.monitor?.lastSequence,a.monitor?.storedMessages,a.designatedChats,a.status]);if(!force&&version===monitorVersion)return;
   monitorReading=true;
   try{
-    const after=Math.max(0,(a.monitor?.lastSequence || 0)-100);
-    let data,rooms,epoch;do{epoch=archiveEpoch;[data,rooms]=await Promise.all([api(`/accounts/${id}/events?after=${after}&limit=100`),api(`/accounts/${id}/chats`)]);}while(epoch!==archiveEpoch);
+    // 服務端 events 保持舊到新；監控頁反轉後讓最新訊息排在前面。
+    let data,rooms,epoch;do{epoch=archiveEpoch;[data,rooms]=await Promise.all([api(`/accounts/${encodeURIComponent(id)}/events?latest=100`),api(`/accounts/${id}/chats`)]);}while(epoch!==archiveEpoch);
     if(id!==monitorAccount)return;
     // Animate only messages that arrive while the feed is open.
     const first=feedAccount!==id;if(first){feedAccount=id;seenEvents.clear();}

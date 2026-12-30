@@ -322,3 +322,27 @@ test('Talk 進度探查只接受本機管理員的當輪手動請求，並行點
   assert.deepEqual(after.streams.talk,initial.streams.talk);assert.equal(after.health,'stale');
   assert.equal((await post()).status,409);assert.equal(calls,1);
 });
+
+test('HTTP、MCP 與管理端套用最近事件、前後文和非文字篩選，拒絕混用游標',async t=>{
+  const {hub,base,adminBase}=await localGateway(t,true);
+  const {id}=await hub.addAccount({label:'Archive',kind:'demo'}),chatId='demo-group';
+  hub.designate(id,chatId,true);await hub.monitor(id,true);
+  const add=(mid,type)=>hub.capture(id,chatId,{id:mid,senderId:'sender',contentType:type,text:'',timestamp:'2026-12-01T00:00:00Z'});
+  add('start','IMAGE');const around=add('anchor','AUDIO');add('end','IMAGE');
+  const reader=hub.createToken({name:'reader',grants:[{accountId:id,read:true,send:false}]}),headers={Authorization:'Bearer '+reader.token,'Content-Type':'application/json'};
+  const url=base+'/api/v1/accounts/'+id+'/events?',scope={accountId:id,chatId};
+  for(const bad of ['latest=0','latest=1&after=0','latest=2&limit=1','latest=1&latest=2','latest[]=1'])assert.equal((await fetch(url+bad,{headers})).status,400,bad);
+  const page=await (await fetch(url+'latest=2',{headers})).json();assert.equal(page.latest,2);assert.deepEqual(page.events.map(e=>e.message.id),['anchor','end']);
+  const cookie=(await fetch(adminBase)).headers.getSetCookie()[0].split(';')[0];
+  const admin=await fetch(adminBase+'/admin/accounts/'+id+'/events?latest=1',{headers:{Cookie:cookie}});
+  assert.deepEqual((await admin.json()).events.map(e=>e.message.id),['end']);
+  const client=new Client({name:'archive-test',version:'1'});await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers}}));t.after(()=>client.close());
+  const call=(name,args)=>client.callTool({name,arguments:args});
+  const events=await call('line_poll_events',{...scope,latest:1});assert.equal(JSON.parse(events.content[0].text).events[0].message.id,'end');
+  assert.equal((await call('line_poll_events',{...scope,latest:1,after:0})).isError,true);
+  for(const [body,ids] of [[{...scope,around,radius:1},['start','anchor','end']],[{senderId:'sender',contentType:'AUDIO'},['anchor']],[{startTime:'2026-12-01T00:00:00Z'},['end','anchor','start']]]){
+    const http=await fetch(base+'/api/v1/messages/search',{method:'POST',headers,body:JSON.stringify(body)}),mcp=await call('line_search_messages',body);
+    assert.equal(http.status,200);assert.ok(!mcp.isError);
+    for(const data of [await http.json(),JSON.parse(mcp.content[0].text)])assert.deepEqual(data.results.map(r=>r.message.id),ids);
+  }
+});

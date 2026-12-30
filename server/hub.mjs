@@ -81,6 +81,29 @@ function cancelReceiverUpdate(r){
   clearTimeout(r.receiverTimer);r.receiverTimer=null;r.receiverUpdate=null;
 }
 
+const monitorRoomCoverageKey=id=>`monitorRoomsSince:${id}`;
+function roomCoverage(store,id){const value=store.setting(monitorRoomCoverageKey(id),{});return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
+function awaitingCoverage(store,id,chats){
+  const coverage=roomCoverage(store,id);
+  return new Set(chats.filter(c=>!Number.isFinite(Date.parse(coverage[c.id]))).map(c=>c.id));
+}
+// 收訊回報可能晚於精靈取消指定。只為本輪仍有效且已確認的房間建立起點。
+function markRoomCoverage(store,id,pending,channel){
+  if(!pending?.size||!store.setting(`monitor:${id}`,false))return;
+  const coverage=roomCoverage(store,id),now=new Date().toISOString(),confirmed=[];
+  for(const chatId of pending){
+    if(channel&&channel!=='talk'&&channel!==chatId)continue;
+    const chat=store.chat(id,chatId);
+    if(!chat?.enabled){pending.delete(chatId);continue;}
+    if(channel&&channel!==(chat.kind==='openchat'?chatId:'talk'))continue;
+    if(!Number.isFinite(Date.parse(coverage[chatId])))coverage[chatId]=now;
+    confirmed.push(chatId);
+  }
+  if(!confirmed.length)return;
+  store.setSetting(monitorRoomCoverageKey(id),coverage);
+  for(const chatId of confirmed)pending.delete(chatId);
+}
+
 export class Hub {
   constructor(store,vault,driverFactory) {
     Object.assign(this,{store,vault});
@@ -215,6 +238,10 @@ export class Hub {
           // 涵蓋時間寫入失敗仍保留待確認，下次 polling 再試，不能讓整個共用 worker 結束。
           try{this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());r.awaitingTalk=false;}catch{}
         }
+        if(stream.channel&&stream.status==='running'&&stream.ready===true){
+          // 寫入失敗時保留待確認集合，由下次成功回報重試。
+          quietly(()=>markRoomCoverage(this.store,id,r.awaitingCoverage,stream.channel));
+        }
         r.monitorStreams??={};this.debug.poll(id,stream,r.monitorStreams[stream.channel]);r.monitorStreams[stream.channel]=stream;
       }
     });r.driver=driver;
@@ -265,11 +292,12 @@ export class Hub {
     const revision=previousRevision+1;this.store.setSetting(`monitorRevision:${id}`,revision);
     const r=this.runtime.get(id);
     if(r){
-      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;r.talkDiagnostics=null;
+      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;r.awaitingCoverage=new Set();r.talkDiagnostics=null;
       r.monitorStreams=enabled&&account.kind==='demo'?{demo:{channel:'demo',status:'running'}}:{};
     }
     // false marks a start not yet confirmed; coverage begins when the receiver really starts, possibly at a later reconnect. Written first, so an interrupted enable cannot revive an old time.
-    if(enabled&&fresh)this.store.setSetting(`monitorSince:${id}`,false);
+    if(enabled&&fresh){this.store.setSetting(`monitorSince:${id}`,false);this.store.setSetting(monitorRoomCoverageKey(id),{});}
+    if(!enabled)this.store.setSetting(monitorRoomCoverageKey(id),{});
     this.store.setSetting(`monitor:${id}`,enabled);if(enabled&&fresh)this.store.setSetting(`talkGap:${id}`,null);
     this.cancelDiscovery(r);
     // Apply the preference immediately (capture obeys it), but serialize worker
@@ -279,9 +307,11 @@ export class Hub {
       if(this.stopping||this.runtime.get(id)!==r||r?.status!=='connected'||this.store.setting(`monitorRevision:${id}`,0)!==revision)return;
       if(!enabled){if(driver?.ready)await driver.stopMonitor?.();return;}
       const chats=this.store.chats(id).filter(c=>c.enabled),pending=this.store.setting(`monitorSince:${id}`,null)===false;
+      r.awaitingCoverage=awaitingCoverage(this.store,id,chats);
       const waitForTalk=pending&&account.kind==='line'&&chats.some(c=>c.kind!=='openchat');
       r.awaitingTalk=waitForTalk;
       await driver.startMonitor?.(chats,fresh,refreshIntervalSeconds(this.store)*1000,revision);
+      if(account.kind==='demo'&&this.runtime.get(id)===r&&r.monitorRevision===revision)markRoomCoverage(this.store,id,r.awaitingCoverage);
       if(pending&&!waitForTalk&&this.runtime.get(id)===r&&r.monitorRevision===revision)this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());
     });this.monitorQueues.set(id,job);
     try{await job;}
@@ -332,7 +362,14 @@ export class Hub {
       r.receiverTimer=setTimeout(()=>{if(current())this.refreshReceiver(id,attempt+1);},Math.min(60000,5000*2**attempt));r.receiverTimer.unref();
     });
   }
-  async updateMonitor(id){if(this.store.setting(`monitor:${id}`,false)&&this.runtime.get(id)?.driver?.ready)await this.runtime.get(id).driver.updateMonitor?.(this.store.chats(id).filter(c=>c.enabled));}
+  async updateMonitor(id){
+    const r=this.runtime.get(id);
+    if(!this.store.setting(`monitor:${id}`,false)||!r?.driver?.ready)return;
+    const chats=this.store.chats(id).filter(c=>c.enabled);
+    const pending=r.awaitingCoverage=awaitingCoverage(this.store,id,chats);
+    await r.driver.updateMonitor?.(chats);
+    if(this.runtime.get(id)===r&&pending===r.awaitingCoverage&&this.store.account(id)?.kind==='demo')markRoomCoverage(this.store,id,pending);
+  }
   automaticSetup(id){
     if(!this.store.setting(`monitor:${id}`,false))return null;
     const record=this.store.setting(`localSetup:${id}`,null);
@@ -357,16 +394,24 @@ export class Hub {
     },immediate?0:automaticDiscoveryDelayMs(r.discoveryFailures));
     r.discoveryTimer.unref();
   }
-  events(actor,id,after=0,limit=100,chatId){
+  events(actor,id,after,limit,chatId,latest){
     // authorize() skips the chat check for an empty ID, so a malformed filter must fail here.
     if(chatId!==undefined&&(typeof chatId!=='string'||!chatId))fail(400,'invalid_input','Use one nonempty chat ID.');
     this.authorize(actor,id,'read',chatId);this.limit(actor);const active=this.actor(actor),scope=chatId?[chatId]:active.grants?.find(g=>g.accountId===id)?.chatIds;
+    // 序號跨帳號共用且刪除後不連續，先在可見範圍內倒序取滿，再依原事件契約回傳。
+    if(latest!==undefined){
+      if(after!==undefined||limit!==undefined||!Number.isInteger(latest)||latest<1||latest>100)invalid('latest','use 1–100 without after or limit.');
+      limit=latest;
+    }
+    if(after===undefined)after=0;
+    if(limit===undefined)limit=100;
     if(!Number.isSafeInteger(after)||after<0||!Number.isInteger(limit)||limit<1||limit>100)fail(400,'invalid_cursor','Use a nonnegative sequence and limit between 1 and 100.');
     // Unscoped polls walk messages_account in sequence order; a chat scope keeps per-chat ranges,
     // so sparse rooms in a busy account never scan the whole account.
-    const rows=this.store.db.prepare(`SELECT m.*,c.name,c.kind FROM messages m ${scope?'INDEXED BY messages_chat ':''}JOIN chats c ON c.account_id=m.account_id AND c.id=m.chat_id WHERE m.account_id=? AND c.enabled=1 AND m.seq>? ${scope?`AND m.chat_id IN (${scope.map(()=>'?').join(',')})`:''} ORDER BY m.seq LIMIT ?`).all(id,after,...(scope??[]),limit),names=cachedNames(this.store,this.vault,id);
+    const rows=this.store.db.prepare(`SELECT m.*,c.name,c.kind FROM messages m ${scope?'INDEXED BY messages_chat ':''}JOIN chats c ON c.account_id=m.account_id AND c.id=m.chat_id WHERE m.account_id=? AND c.enabled=1 AND m.seq>? ${scope?`AND m.chat_id IN (${scope.map(()=>'?').join(',')})`:''} ORDER BY m.seq${latest?' DESC':''} LIMIT ?`).all(id,after,...(scope??[]),limit),names=cachedNames(this.store,this.vault,id);
+    if(latest)rows.reverse();
     const events=rows.map(row=>({sequence:row.seq,accountId:id,chatId:row.chat_id,chatName:row.name,chatKind:row.kind,receivedAt:row.at,message:this.present(actor,id,enrich(this.vault.unseal(row.cipher,`message:${row.event_id}`),row.kind,names))}));
-    return {events,cursor:events.at(-1)?.sequence??after,untrustedContent:true,retention:retentionDays(this.store,id)||null,notice:'Persistent local archive of monitored designated chats. Offline gaps depend on LINE replay availability.'};
+    return {events,...(latest?{latest}:{}),cursor:events.at(-1)?.sequence??after,untrustedContent:true,retention:retentionDays(this.store,id)||null,notice:'Persistent local archive of monitored designated chats. Offline gaps depend on LINE replay availability.'};
   }
   search(actor,input) {
     const data=searchInput.parse(input),active=this.actor(actor);this.limit(actor);
@@ -440,7 +485,16 @@ export class Hub {
     if(this.record(id).kind==='line' && ((chat.kind==='openchat') !== chat.id.startsWith('m'))) fail(400,'chat_type_mismatch','OpenChat room IDs must start with m.');
     this.store.putChat(id,chat);return this.store.chat(id,chat.id);
   }
-  designate(id,chatId,enabled) {this.authorize(adminActor,id,null,chatId);if(typeof enabled!=='boolean')fail(400,'invalid_input','enabled must be a boolean.');this.store.designate(id,chatId,enabled);this.store.audit('local-admin','chat.designate',id,chatId,enabled?'enabled':'disabled');this.refreshReceiver(id);}
+  designate(id,chatId,enabled) {
+    this.authorize(adminActor,id,null,chatId);if(typeof enabled!=='boolean')fail(400,'invalid_input','enabled must be a boolean.');
+    this.store.designate(id,chatId,enabled);const r=this.runtime.get(id),account=this.record(id);
+    if(!enabled)r?.awaitingCoverage?.delete(chatId);
+    else if(this.store.setting(`monitor:${id}`,false)&&typeof roomCoverage(this.store,id)[chatId]!=='string'){
+      r?.awaitingCoverage?.add(chatId);
+      if(account.kind==='demo'&&r?.status==='connected')quietly(()=>markRoomCoverage(this.store,id,r.awaitingCoverage));
+    }
+    this.store.audit('local-admin','chat.designate',id,chatId,enabled?'enabled':'disabled');this.refreshReceiver(id);
+  }
   archivePreview(id,chatId) {this.record(id);const chat=this.store.chat(id,chatId);if(!chat)fail(404,'chat_not_found','Refresh the chat list and try again.');return {accountId:id,chatId,name:chat.name,...this.store.archived(id,chatId)};}
   // The previewed sequence bounds the deletion, so a message that arrives after the preview is never deleted unseen.
   purgeArchive(id,chatId,input) {const {sequence}=purgeInput.parse(input);this.archivePreview(id,chatId);return this.store.purgeArchive(id,chatId,sequence);}

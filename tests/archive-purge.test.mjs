@@ -54,7 +54,7 @@ test('a purge deletes only the previewed messages of one chat and leaves everyth
 test('clearing a chat also clears its unreadable count, one-chat events and masking keep working',async t=>{
   const {store,hub,id,add}=await setup(t),lost=(messageId,chat)=>hub.capture(id,chat,{id:messageId,senderId:'p',text:'',timestamp:null,unavailableReason:'synthetic'}),unreadable=()=>hub.view(store.account(id)).monitor.unreadableMessages;
   lost('l-1','demo-group');lost('l-2','demo-openchat');add('a-1');assert.equal(unreadable(),2);
-  hub.purgeArchive(id,'demo-group',{confirmed:true,sequence:store.archived(id,'demo-group').sequence-1});assert.equal(unreadable(),2,'the chat still has a message');
+  hub.purgeArchive(id,'demo-group',{confirmed:true,sequence:store.archived(id,'demo-group').sequence-1});assert.equal(unreadable(),1,'the unreadable row before the preview was deleted');
   hub.purgeArchive(id,'demo-group',{confirmed:true,sequence:store.archived(id,'demo-group').sequence});assert.equal(unreadable(),1);
   hub.setMaskCodes(id,{enabled:true});hub.capture(id,'demo-group',{id:'code',senderId:'p',text:'驗證碼 123456',timestamp:null});
   const actor=hub.authenticate(hub.createToken({name:'Reader',grants:[{accountId:id,read:true,send:false}]}).token),texts=who=>hub.events(who,id,0,100,'demo-group').events.map(e=>e.message.text);
@@ -176,7 +176,7 @@ test('reads that started before a purge are repeated instead of rendering delete
 test('a purge clears archive search results and ignores an in-flight search',async t=>{
   const nodes=new Map(),node=()=>({value:'',listeners:{},hidden:false,innerHTML:'',textContent:'',addEventListener(type,fn){this.listeners[type]=fn;},replaceChildren(){this.innerHTML='';},querySelectorAll(){return [];}});
   const $=selector=>{if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);};
-  $('#archive-form').elements=Object.fromEntries(['query','mode','accountId','chatId','startTime','endTime','timeOffset'].map(key=>[key,node()]));$('#archive-form').elements.query.value='needle';
+  $('#archive-form').elements=Object.fromEntries(['query','mode','accountId','chatId','startTime','endTime','timeOffset','senderId','contentType'].map(key=>[key,node()]));$('#archive-form').elements.query.value='needle';
   const original=globalThis.document;globalThis.document={querySelector:$};t.after(()=>{if(original===undefined)delete globalThis.document;else globalThis.document=original;});
   let release;const found={results:[{accountId:'a',chatId:'c',chatName:'Synthetic',message:{text:'needle'}}],hasMore:true,nextBefore:5},replies=[found,new Promise(resolve=>{release=()=>resolve(found);})];
   const archive=createArchive({api:async()=>replies.shift(),action:job=>job(),escape:String,when:String,short:String,getState:()=>({accounts:[{id:'a',label:'Synthetic'}]}),openChat(){}}),submit=()=>$('#archive-form').listeners.submit({preventDefault(){}});

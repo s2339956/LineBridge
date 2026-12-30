@@ -87,3 +87,63 @@ test('private Talk pipe waits for durable baseline ACK before coverage and ignor
   stale.release();await within(stopped,'stale monitor stop did not drain');
   monitor=hub.view(account).monitor;assert.equal(monitor.coverageSince,null);
 });
+
+test('room coverage stays conservative across stream baselines, scope changes and receiver restart',async t=>{
+  let events;
+  const store=new Store(':memory:'),vault=new Vault(randomBytes(32),'synthetic'),hub=new Hub(store,vault,(_account,_storage,emit)=>{
+    events=emit;return {ready:false,
+    async login(){this.ready=true;return {displayName:'Synthetic'};},
+    async startMonitor(){},async stopMonitor(){},async updateMonitor(){},stop(){this.ready=false;},
+  };});
+  t.after(()=>{hub.close();store.close();});
+  const account=store.addAccount('Synthetic coverage','line','IOSIPAD');
+  store.putChat(account.id,{id:'talk-room',name:'Talk room',kind:'group'});
+  store.putChat(account.id,{id:'open-room',name:'Open room',kind:'openchat'});
+  hub.designate(account.id,'talk-room',true);hub.designate(account.id,'open-room',true);
+  await hub.connect(account.id,false);
+  const rooms=()=>hub.view(store.account(account.id)).monitor.rooms.reduce((result,room)=>({...result,[room.chatId]:room.coverageSince}),{});
+  await hub.monitor(account.id,true);
+  const revision=hub.runtime.get(account.id).monitorRevision;
+  assert.deepEqual(rooms(),{'open-room':null,'talk-room':null});
+  // 只有 Talk 的 durable success 才能涵蓋 Talk 房間；polling 或 initializing 都不算。
+  events.monitor({channel:'talk',status:'polling',ready:false},revision);
+  assert.deepEqual(rooms(),{'open-room':null,'talk-room':null});
+  events.monitor({channel:'talk',status:'running',ready:true},revision);
+  const talkSince=rooms()['talk-room'];assert.match(talkSince,/^\d{4}-/);assert.equal(rooms()['open-room'],null);
+  hub.designate(account.id,'talk-room',true);assert.equal(rooms()['talk-room'],talkSince,'重複指定同一聊天室不重置已確認起點');
+  events.monitor({channel:'open-room',status:'initializing',ready:false},revision);
+  assert.equal(rooms()['open-room'],null);
+  events.monitor({channel:'open-room',status:'running',ready:true},revision);
+  assert.match(rooms()['open-room'],/^\d{4}-/);
+
+  // 監控中的新房間先保持 null，下一輪 Talk durable success 才開始涵蓋。
+  store.putChat(account.id,{id:'late-room',name:'Late room',kind:'group'});hub.designate(account.id,'late-room',true);
+  assert.equal(rooms()['late-room'],null);events.monitor({channel:'talk',status:'running',ready:true},revision);assert.match(rooms()['late-room'],/^\d{4}-/);
+  assert.equal(rooms()['talk-room'],talkSince,'既有房間不因新房間加入而改寫起點');
+  // 自動發現會直接呼叫 Store.designate，再由 updateMonitor 補入待確認集合。
+  store.putChat(account.id,{id:'auto-open',name:'Auto open',kind:'openchat'});store.designate(account.id,'auto-open',true);await hub.updateMonitor(account.id);
+  assert.equal(rooms()['auto-open'],null);events.monitor({channel:'auto-open',status:'running',ready:true},revision);assert.match(rooms()['auto-open'],/^\d{4}-/);
+
+  // 停用再啟用和移除再加入都不得沿用舊時間。
+  hub.designate(account.id,'talk-room',false);assert.equal(rooms()['talk-room'],undefined);
+  hub.designate(account.id,'talk-room',true);assert.equal(rooms()['talk-room'],null);
+  events.monitor({channel:'talk',status:'running',ready:true},revision);assert.match(rooms()['talk-room'],/^\d{4}-/);
+
+  // 精靈直接調整 Store，取消後晚到的回呼不得替稍後重新指定的房間填入舊時間。
+  store.putChat(account.id,{id:'pending',name:'Pending',kind:'openchat'});
+  store.designate(account.id,'pending',true);await hub.updateMonitor(account.id);
+  store.designate(account.id,'pending',false);await hub.updateMonitor(account.id);
+  events.monitor({channel:'pending',status:'running',ready:true},revision);
+  store.designate(account.id,'pending',true);await hub.updateMonitor(account.id);
+  assert.equal(rooms().pending,null);
+
+  // 重啟 receiver 保留已確認起點；舊世代回報不可改寫它，未知起點仍維持 null。
+  const oldRevision=revision,beforeRestart=rooms();await hub.monitor(account.id,true,{restore:true});const newRevision=hub.runtime.get(account.id).monitorRevision;
+  assert.notEqual(newRevision,oldRevision);assert.deepEqual(rooms(),beforeRestart);
+  events.monitor({channel:'talk',status:'running',ready:true},oldRevision);assert.deepEqual(rooms(),beforeRestart);
+  events.monitor({channel:'talk',status:'running',ready:true},newRevision);assert.deepEqual(rooms(),beforeRestart);
+  await hub.monitor(account.id,false);assert.ok(Object.values(rooms()).every(v=>v===null));
+  await hub.monitor(account.id,true);assert.ok(Object.values(rooms()).every(v=>v===null));
+  events.monitor({channel:'talk',status:'running',ready:true},newRevision);
+  assert.ok(Object.values(rooms()).every(v=>v===null));
+});

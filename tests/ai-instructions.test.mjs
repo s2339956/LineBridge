@@ -8,7 +8,7 @@ function assertPolicies(text){
   for(const untranslated of ['Help me use','Use the existing','Gateway URL:','Credentials are already','No AI monitoring schedule'])assert.ok(!text.includes(untranslated),untranslated);
   assert.ok(!text.includes('auth enroll'));
   // Free text never travels as argv (cmd.exe rewrites it on Windows); recent events start from lastSequence.
-  for(const required of ['--text-file','--query-file','--payload-file','不要放在命令列參數','monitor.lastSequence 減 100','不要從 0 開始翻頁','linebridge.cmd','%變數%'])assert.ok(text.includes(required),required);
+  for(const required of ['--text-file','--query-file','--payload-file','不要放在命令列參數','--latest 100','不要從 0 開始翻頁','linebridge.cmd','%變數%'])assert.ok(text.includes(required),required);
   assert.ok(!/--query "|--text "|--after 0 /.test(text),'No free-text argv or paging from 0 in examples');
 }
 test('zh-TW local instructions preserve platform quoting, scope, protected credentials and consent rules',()=>{

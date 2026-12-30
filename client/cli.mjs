@@ -15,8 +15,8 @@ const common = ['profile','url','timeout-ms','credential-stdin'];
 const commandOptions = {
   discover:['data-dir'],
   version:[],
-  accounts:[], chats:['account','name','kind'], read:['account','chat','limit','cursor'], refresh:['account','chat','limit'], events:['account','chat','after','limit'],
-  search:['query','query-file','query-stdin','account','chat','mode','before','limit','start-time','end-time'],
+  accounts:[], chats:['account','name','kind'], read:['account','chat','limit','cursor'], refresh:['account','chat','limit'], events:['account','chat','after','limit','latest'],
+  search:['query','query-file','query-stdin','account','chat','mode','before','limit','start-time','end-time','sender-id','content-type','around','radius'],
   send:['account','chat','key','text','text-file','stdin','acknowledge-oa-transport'],
   'send-flex':['account','chat','key','payload','payload-file','stdin'],
   receipt:['account','chat','key','text','text-file','stdin','acknowledge-oa-transport','payload','payload-file'],
@@ -36,10 +36,12 @@ export const HELP = `LineBridge ${VERSION} data client (Node.js 24+, Windows/mac
   linebridge chats --account ACCOUNT [--name TEXT] [--kind direct|group|openchat]
   linebridge read --account ACCOUNT --chat CHAT [--limit 30] [--cursor CURSOR]
   linebridge refresh --account ACCOUNT --chat CHAT [--limit 30]
-  linebridge events --account ACCOUNT [--chat CHAT] [--after 0] [--limit 100]
-  linebridge search --query QUERY [--account ACCOUNT] [--chat CHAT]
+  linebridge events --account ACCOUNT [--chat CHAT] [--latest N | --after 0 --limit 100]
+  linebridge search [--query QUERY] [--account ACCOUNT] [--chat CHAT]
                     [--mode all|phrase] [--before SEQUENCE] [--limit 30]
                     [--start-time TIMESTAMP] [--end-time TIMESTAMP]
+                    [--sender-id ID] [--content-type TYPE]
+  linebridge search --account ACCOUNT --chat CHAT --around SEQUENCE [--radius 5]
   linebridge send --account ACCOUNT --chat CHAT --key IDEMPOTENCY_KEY
                   (--text TEXT | --text-file UTF8_FILE | --stdin) [--acknowledge-oa-transport]
   linebridge auth enroll --url GATEWAY (--token-stdin | --credential-stdin)
@@ -57,7 +59,10 @@ Discover uses only --data-dir and --timeout-ms. It lists existing local setup
 profiles and the running CLI paths, without credentials or changing any setup.
 Then use accounts --profile NAME and chats --profile NAME --account ACCOUNT.
 Version checks the connected gateway app; --version prints the installed CLI version.
-Search also accepts --query-file UTF8_FILE or --query-stdin instead of --query.
+Use --latest 1-100 alone for recent events, then --after with the returned cursor.
+Search needs text, a time bound, sender, type or an anchor in a single chat.
+Use --query-file UTF8_FILE or --query-stdin instead of --query for free text.
+Context accepts 1-25 neighbours per side. Other filters cannot accompany --around.
 Search time bounds use message timestamps: start inclusive, end exclusive.
 Use YYYY-MM-DDTHH:mm:ss[.SSS] with Z or an explicit UTC offset (e.g. +08:00).
 Either bound may be omitted; keep the same time bounds on every page.
@@ -202,7 +207,12 @@ async function execute(argv,context) {
     if(values.kind!==undefined){if(!['direct','group','openchat'].includes(values.kind))usage('Use --kind direct, group or openchat.');params.set('kind',values.kind);}
     request={path:`${base}/chats${params.size?`?${params}`:''}`,filter:params.size?{name:params.has('query')?nameKey(params.get('query')):null,kind:params.get('kind')}:null};
   }
-  if(command==='events')request={path:`${base}/events?${new URLSearchParams({after:String(integer(values.after,0,0,Number.MAX_SAFE_INTEGER,'after')),limit:String(limit),...(chat?{chatId:chat}:{})})}`};
+  if(command==='events'){
+    const latest=integer(values.latest,undefined,1,100,'latest');
+    if(latest!==undefined&&(values.after!==undefined||values.limit!==undefined))usage('--latest cannot be combined with --after or --limit.');
+    const page=latest===undefined?{after:String(integer(values.after,0,0,Number.MAX_SAFE_INTEGER,'after')),limit:String(limit)}:{latest:String(latest)};
+    request={path:`${base}/events?${new URLSearchParams({...page,...(chat?{chatId:chat}:{})})}`};
+  }
   if(command==='read'||command==='refresh') {
     const params=new URLSearchParams({limit:String(limit)});
     if(command==='refresh')params.set('fresh','true');
@@ -213,9 +223,22 @@ async function execute(argv,context) {
     let timeRange;try{timeRange=validateTimeRange({startTime:values['start-time'],endTime:values['end-time']});}catch(error){usage(error.message);}
     if(values.mode!==undefined && !['all','phrase'].includes(values.mode))usage('Search mode must be all or phrase.');
     const before=integer(values.before,undefined,1,Number.MAX_SAFE_INTEGER,'before');
-    const query=await inputText(values,['query','query-file','query-stdin'],context,800);
-    if(!query.trim() || query.trim().length>200)usage('Search queries need 1-200 characters.');
-    request={path:'/api/v1/messages/search',method:'POST',body:{query,mode:values.mode || 'all',limit,...timeRange,...(account?{accountId:account}:{}),...(chat?{chatId:chat}:{}),...(before===undefined?{}:{before})}};
+    const names=['query','query-file','query-stdin'],hasQuery=names.some(name=>values[name]!==undefined);
+    const senderId=values['sender-id']===undefined?undefined:identifier(values['sender-id'],'sender'),contentType=values['content-type'];
+    if(contentType!==undefined&&!/^[A-Za-z0-9_]{1,48}$/.test(contentType))usage('Invalid --content-type. Use a LINE type name or number.');
+    const around=integer(values.around,undefined,1,Number.MAX_SAFE_INTEGER,'around'),radius=integer(values.radius,undefined,1,25,'radius');
+    const body={accountId:account,chatId:chat};
+    if(around!==undefined){
+      if(!account||!chat||hasQuery||senderId||contentType||values.mode||values.limit||before||Object.keys(timeRange).length)usage('--around needs --account and --chat and accepts only --radius as a search option.');
+      Object.assign(body,{around,radius});
+    }else{
+      if(radius!==undefined)usage('--radius requires --around.');
+      if(!hasQuery&&!senderId&&!contentType&&!Object.keys(timeRange).length)usage('Supply a query, a time bound, --sender-id or --content-type.');
+      const query=hasQuery?await inputText(values,names,context,800):undefined;
+      if(hasQuery&&(!query.trim()||query.trim().length>200))usage('Search queries need 1-200 characters.');
+      Object.assign(body,{query,mode:values.mode||'all',limit,before,...timeRange,senderId,contentType});
+    }
+    request={path:'/api/v1/messages/search',method:'POST',body};
   }
   if(command==='send') {
     if(typeof values.key!=='string' || !/^[A-Za-z0-9._:-]{8,128}$/.test(values.key))usage('Supply --key with 8-128 letters, digits, dots, underscores, colons or hyphens. Keep the same key for the same request.');
@@ -251,6 +274,8 @@ async function execute(argv,context) {
   // 回執是完成查詢，不可把畸形或未知狀態誤當成可安全重送的結果。
   if(command==='receipt' && (Array.isArray(result) || !RECEIPT_STATES.has(result?.state)))throw new ClientError('transport_error','The gateway did not return a usable receipt response. No retry was made.',EXIT.transport);
   if(filter&&Array.isArray(result))return result.filter(c=>(!filter.kind||c?.kind===filter.kind)&&(!filter.name||nameKey(c?.name).includes(filter.name)));
+  // 舊閘道會忽略 latest 而回傳最早一頁，必須先看到伺服器明確確認。
+  if(command==='events'&&values.latest!==undefined&&(result?.latest!==Number(values.latest)||!Array.isArray(result.events)))throw new ClientError('transport_error','Gateway did not confirm latest events. Check the running service version.',EXIT.transport);
   // An older gateway ignores chatId; its cursor still covers every event it returned.
   if(command==='events'&&chat&&Array.isArray(result?.events))return {...result,events:result.events.filter(e=>e?.chatId===chat)};
   if(command==='media'){

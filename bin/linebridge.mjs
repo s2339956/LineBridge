@@ -10,6 +10,9 @@ const help=`LineBridge ${VERSION} — local LINE MCP / HTTP gateway
 
 Usage: linebridge [serve|tray|status|stop|shutdown] [options]
        linebridge login --account ID --email ADDRESS [--password-stdin] [--data-dir DIR]
+       linebridge backup create --data-dir DIR --output NEW_DIRECTORY
+       linebridge backup verify --input BACKUP_DIRECTORY
+       linebridge backup restore --input BACKUP_DIRECTORY --output NEW_DIRECTORY
        linebridge discover|version|accounts|chats|read|refresh|search|events|send|send-flex|receipt|media|auth [options]
        linebridge codex preview|install|uninstall|verify [options]
        linebridge mcp --profile NAME --url GATEWAY [--tools read|read-send]
@@ -19,6 +22,7 @@ Usage: linebridge [serve|tray|status|stop|shutdown] [options]
   status                   Inspect the service for this data directory
   stop                     Gracefully stop that service
   shutdown                 維護關閉：退出桌面／系統匣及此資料目錄的服務，等待釋放
+  backup                   建立、驗證或還原完整離線資料備份；不會停止或啟動服務
   login                    Sign a LINE account in with email + password, then approve
                            the PIN shown here in LINE on your phone. The password is read
                            from a hidden prompt (or stdin) and never from the command line.
@@ -47,12 +51,23 @@ Run on your PC and expose only the AI gateway through a tunnel.
 `;
 const invalidInput=message=>Object.assign(new Error(message),{code:'invalid_input'});
 const loginFailure=error=>({status:'error',error:['invalid_input','login_cancelled','password_input_failed'].includes(error?.code)?error.code:error?.code?.startsWith?.('ERR_PARSE_ARGS_')?'invalid_input':'service_unavailable'});
+const backupErrors=new Set(['invalid_input','invalid_path','invalid_backup','invalid_manifest','platform_mismatch','manifest_mismatch','hash_mismatch','missing_database','missing_vault','sqlite_invalid','foreign_key_mismatch','fts_mismatch','vault_mismatch','backup_busy','drain_unconfirmed','nested_path','unsupported_file','output_exists','source_changed','space_check_failed','insufficient_space','private_directory_failed']);
+const backupFailure=error=>({status:'error',error:error?.code?.startsWith?.('ERR_PARSE_ARGS_')?'invalid_input':backupErrors.has(error?.code)?error.code:'backup_failed'});
 async function main(){
   if(process.argv.some(arg=>/^--password(=|$)/.test(arg)))throw invalidInput('Never put a password on the command line. Run linebridge login without it for a hidden prompt, or use --password-stdin.');
-  const {values,positionals}=parseArgs({allowPositionals:true,options:{'data-dir':{type:'string'},'admin-port':{type:'string'},'gateway-port':{type:'string'},'require-token':{type:'boolean'},'trust-local':{type:'boolean'},instance:{type:'string'},'timeout-ms':{type:'string'},resume:{type:'boolean'},account:{type:'string'},email:{type:'string'},'password-stdin':{type:'boolean'},version:{type:'boolean'},help:{type:'boolean'}}});
+  const {values,positionals}=parseArgs({allowPositionals:true,options:{'data-dir':{type:'string'},input:{type:'string'},output:{type:'string'},'admin-port':{type:'string'},'gateway-port':{type:'string'},'require-token':{type:'boolean'},'trust-local':{type:'boolean'},instance:{type:'string'},'timeout-ms':{type:'string'},resume:{type:'boolean'},account:{type:'string'},email:{type:'string'},'password-stdin':{type:'boolean'},version:{type:'boolean'},help:{type:'boolean'}}});
   if(values.help){console.log(help);return;}if(values.version){console.log(VERSION);return;}
   if(Number(process.versions.node.split('.')[0])<24)throw new Error('LineBridge requires Node.js 24 or newer.');
-  const command=positionals[0]??'serve';if(positionals.length>1||!['serve','tray','status','stop','shutdown','login'].includes(command))throw new Error('Use linebridge serve, tray, status, stop, shutdown or login. See --help.');
+  const command=positionals[0]??'serve';if(command!=='backup'&&(positionals.length>1||!['serve','tray','status','stop','shutdown','login'].includes(command)))throw new Error('Use linebridge serve, tray, status, stop, shutdown, login or backup. See --help.');
+  if(command==='backup'){
+    const action=positionals[1],used=key=>values[key]!==undefined,serverOnly=['admin-port','gateway-port','require-token','trust-local','instance','timeout-ms','resume','account','email','password-stdin'];
+    if(positionals.length!==2||!['create','verify','restore'].includes(action)||serverOnly.some(used))throw invalidInput('Use backup create, verify or restore with only its documented explicit paths.');
+    if(action==='create'&&(!used('data-dir')||!used('output')||used('input'))||action==='verify'&&(!used('input')||used('data-dir')||used('output'))||action==='restore'&&(!used('input')||!used('output')||used('data-dir')))throw invalidInput('backup create needs --data-dir and --output; verify needs --input; restore needs --input and --output.');
+    const {createBackup,verifyBackup,restoreBackup}=await import('../server/backup.mjs');
+    const result=action==='create'?await createBackup({dataDir:values['data-dir'],output:values.output}):action==='verify'?await verifyBackup({input:values.input}):await restoreBackup({input:values.input,output:values.output});
+    console.log(JSON.stringify(result));return;
+  }
+  if(values.input!==undefined||values.output!==undefined)throw invalidInput('--input and --output are for backup only.');
   const loginOptions=['account','email','password-stdin'];
   if(command==='login'&&(values.account===undefined||values.email===undefined)||command!=='login'&&loginOptions.some(key=>values[key]!==undefined))throw invalidInput('login needs --account and --email; --account, --email and --password-stdin are for login only.');
   if(command==='login'&&['admin-port','gateway-port','require-token','trust-local'].some(key=>values[key]!==undefined))throw invalidInput('login finds the running service from --data-dir.');
@@ -119,5 +134,5 @@ if(!['win32','darwin','linux'].includes(process.platform)) {
 } else if(['discover','version','accounts','chats','read','refresh','search','events','send','send-flex','receipt','media','auth'].includes(process.argv[2])) {
   const {runCli}=await import('../client/cli.mjs');process.exitCode=await runCli(process.argv.slice(2));
 } else {
-  try{await main();}catch(error){if(process.argv[2]==='login')console.log(JSON.stringify(loginFailure(error)));else console.error(error?.code==='EADDRINUSE'?`Port ${error.port??'requested'} is already in use. Check linebridge status. Choose free --admin-port and --gateway-port values; also leave gateway + 1 free for connector health. No ports were changed automatically.`:error?.status?`${error.code}: ${error.message}`:error.message??'LineBridge could not complete the command.');process.exitCode=1;}
+  try{await main();}catch(error){if(process.argv[2]==='login')console.log(JSON.stringify(loginFailure(error)));else if(process.argv[2]==='backup')console.log(JSON.stringify(backupFailure(error)));else console.error(error?.code==='EADDRINUSE'?`Port ${error.port??'requested'} is already in use. Check linebridge status. Choose free --admin-port and --gateway-port values; also leave gateway + 1 free for connector health. No ports were changed automatically.`:error?.status?`${error.code}: ${error.message}`:error.message??'LineBridge could not complete the command.');process.exitCode=1;}
 }

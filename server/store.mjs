@@ -17,7 +17,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS sends(actor TEXT NOT NULL,key TEXT NOT NULL,fingerprint TEXT NOT NULL,state TEXT NOT NULL,result TEXT,at TEXT NOT NULL,PRIMARY KEY(actor,key));
       CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at DESC);
-      CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,cipher TEXT NOT NULL,at TEXT NOT NULL,UNIQUE(account_id,chat_id,message_id));
+      CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,cipher TEXT NOT NULL,at TEXT NOT NULL,unreadable INTEGER,UNIQUE(account_id,chat_id,message_id));
       CREATE INDEX IF NOT EXISTS messages_chat ON messages(account_id,chat_id,seq);
       CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(terms,content='',contentless_delete=1,detail=none,tokenize='ascii');
       CREATE TRIGGER IF NOT EXISTS messages_search_delete AFTER DELETE ON messages BEGIN DELETE FROM message_search WHERE rowid=old.seq; END;
@@ -25,10 +25,13 @@ export class Store {
       CREATE TRIGGER IF NOT EXISTS messages_tombstone BEFORE INSERT ON messages WHEN EXISTS(SELECT 1 FROM archive_tombstones WHERE account_id=new.account_id AND chat_id=new.chat_id AND message_id=new.message_id) BEGIN SELECT RAISE(IGNORE); END;`);
     if(!this.db.prepare('PRAGMA table_info(audit)').all().some(column=>column.name==='details'))this.db.exec('ALTER TABLE audit ADD COLUMN details TEXT');
     if(!this.db.prepare('PRAGMA table_info(messages)').all().some(column=>column.name==='message_time'))this.db.exec('ALTER TABLE messages ADD COLUMN message_time INTEGER');
+    // NULL 代表尚未由搜尋初始化校正；Store 開啟時不解密，交由 initializeSearch 回填。
+    if(!this.db.prepare('PRAGMA table_info(messages)').all().some(column=>column.name==='unreadable'))this.db.exec('ALTER TABLE messages ADD COLUMN unreadable INTEGER');
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_time ON messages(account_id,message_time,seq)');
     // Entries are (account_id, rowid=seq): account polls walk in sequence order and status counts stay index-only.
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_account ON messages(account_id)');
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_archived ON messages(account_id,at)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS messages_unreadable ON messages(account_id,chat_id) WHERE unreadable=1');
     // A process crash after dispatch leaves an unknown outcome; never resend it automatically.
     this.db.prepare("UPDATE sends SET state='unknown' WHERE state='pending'").run();
   }
@@ -48,7 +51,7 @@ export class Store {
   truncateWal() { try{return this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy===0;}catch{return false;} }
   // For synchronous background work: gives up at once instead of blocking the service on another program's lock.
   withoutWaiting(job) { const {timeout}=this.db.prepare('PRAGMA busy_timeout').get();this.db.exec('PRAGMA busy_timeout=0');try{return job();}finally{this.db.exec(`PRAGMA busy_timeout=${timeout}`);} }
-  removeAccount(id) { this.db.prepare('DELETE FROM settings WHERE key=?').run(`maskCodes:${id}`);this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);this.db.prepare('DELETE FROM settings WHERE key LIKE ?').run(`unreadable:${id}:%`);return this.truncateWal(); }
+  removeAccount(id) { this.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`maskCodes:${id}`,`monitorRoomsSince:${id}`);this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);return this.truncateWal(); }
   archived(account,chat) { return {...this.db.prepare('SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS sequence FROM messages WHERE account_id=? AND chat_id=?').get(account,chat)}; }
   expired(account,before,sequence=Number.MAX_SAFE_INTEGER) { return {...this.db.prepare(`SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS sequence FROM messages WHERE ${EXPIRED}`).get(account,before,sequence)}; }
   // Call inside a transaction, with the audit record. The tombstones make the messages_tombstone
@@ -56,8 +59,6 @@ export class Store {
   bury(filter,args) {
     this.db.prepare(`INSERT OR IGNORE INTO archive_tombstones SELECT account_id,chat_id,message_id FROM messages WHERE ${filter}`).run(...args);
     const {changes}=this.db.prepare(`DELETE FROM messages WHERE ${filter}`).run(...args);
-    // A chat with nothing archived has nothing unreadable either.
-    this.db.prepare("DELETE FROM settings WHERE key IN (SELECT 'unreadable:'||c.account_id||':'||c.id FROM chats c WHERE c.account_id=? AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.account_id=c.account_id AND m.chat_id=c.id))").run(args[0]);
     return changes;
   }
   purgeArchive(account,chat,sequence) {
@@ -87,7 +88,16 @@ export class Store {
   putChat(account,chat) { this.db.prepare('INSERT INTO chats(account_id,id,name,kind) VALUES(?,?,?,?) ON CONFLICT(account_id,id) DO UPDATE SET name=excluded.name,kind=excluded.kind').run(account,chat.id,chat.name,chat.kind); }
   // Undesignating a room drops its checkpoint so a later re-selection, even while
   // disconnected or across a restart, starts from a fresh baseline.
-  designate(account,id,enabled) { this.db.prepare('UPDATE chats SET enabled=? WHERE account_id=? AND id=?').run(enabled ? 1 : 0,account,id);if(!enabled)this.deleteSecret(account,`monitor.square:${id}`);this.setSetting(`chatScopeRevision:${account}`,this.setting(`chatScopeRevision:${account}`,0)+1); }
+  designate(account,id,enabled) {
+    this.db.prepare('UPDATE chats SET enabled=? WHERE account_id=? AND id=?').run(enabled ? 1 : 0,account,id);
+    if(!enabled){
+      this.deleteSecret(account,`monitor.square:${id}`);
+      // 只有取消指定才清除起點，精靈重新儲存原有範圍時仍保留。
+      const key=`monitorRoomsSince:${account}`,coverage=this.setting(key,null);
+      if(coverage&&typeof coverage==='object'&&!Array.isArray(coverage)&&Object.hasOwn(coverage,id)){delete coverage[id];this.setSetting(key,coverage);}
+    }
+    this.setSetting(`chatScopeRevision:${account}`,this.setting(`chatScopeRevision:${account}`,0)+1);
+  }
   addToken(name,hash,grants,days) {
     const id = randomUUID(), at = new Date();
     this.db.prepare('INSERT INTO tokens(id,name,hash,grants,created_at,expires_at) VALUES(?,?,?,?,?,?)').run(id,name,hash,JSON.stringify(grants),at.toISOString(),new Date(+at+days*86400000).toISOString());

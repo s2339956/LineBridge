@@ -10,8 +10,8 @@ function receiverFreshness(monitor){
 // Free text never travels as argv: on Windows cmd.exe (linebridge.cmd) rewrites
 // quotes and %VARS% and can run text, and argv is easier to leak elsewhere.
 const FREE_TEXT='傳送內容、搜尋字詞與 Flex JSON 一律先寫入 UTF-8 檔案，再以 --text-file、--query-file、--payload-file 傳入（或使用 stdin），不要放在命令列參數。';
-// accounts returns monitor.lastSequence; starting there avoids paging the archive from 0.
-const RECENT_EVENTS='查詢最近的 events 時，以 accounts 回傳的 monitor.lastSequence 減 100（最小 0）作為 --after，不要從 0 開始翻頁；';
+// 帳號共用序號，最近筆數必須按可讀範圍計算。
+const RECENT_EVENTS='查詢最近的 events 時，使用 --latest 100，不能搭配 --after 或 --limit，不要從 0 開始翻頁；';
 
 // Only public connection details belong in the copyable prompt. Credentials are
 // supplied separately through the agent host's secret storage.

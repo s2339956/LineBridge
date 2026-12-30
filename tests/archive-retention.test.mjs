@@ -64,6 +64,18 @@ test('saving a limit deletes only the previewed messages, by archive time, and l
   await hub.cleanExpired();assert.deepEqual(ids(id),['new','next'],'the next background run applies the limit to the rest');
 });
 
+test('retention cleanup removes unreadable rows from the count while keeping a readable message',async t=>{
+  const {store,hub,account,add,at}=await setup(t),id=await account();
+  const lost=messageId=>hub.capture(id,'demo-group',{id:messageId,senderId:'synthetic-sender',text:'',timestamp:null,unavailableReason:'synthetic'});
+  lost('lost-1');lost('lost-2');add(id,'kept',10);
+  at(id,'lost-1',new Date(Date.now()-31*DAY).toISOString());at(id,'lost-2',new Date(Date.now()-31*DAY).toISOString());
+  assert.equal(hub.view(store.account(id)).monitor.unreadableMessages,2);
+  const preview=hub.retentionPreview(id,30);assert.equal(preview.messages,2);
+  const result=await hub.setRetention(id,{retentionDays:30,...confirmation(preview)});
+  assert.equal(result.deleted,2);assert.equal(hub.view(store.account(id)).monitor.unreadableMessages,0);
+  assert.deepEqual(store.db.prepare('SELECT message_id,unreadable FROM messages WHERE account_id=?').all(id).map(row=>({...row})),[{message_id:'kept',unreadable:0}]);
+});
+
 test('turning a limit on or shortening it needs the confirmation of an unchanged preview',async t=>{
   const {store,hub,account,add,ids,audits,set}=await setup(t),id=await account();add(id,'a',50);add(id,'b',50);
   const refused=async(input,expected)=>{const before=store.setting(`archiveRetentionDays:${id}`,0);await assert.rejects(async()=>hub.setRetention(id,input),expected,JSON.stringify(input));assert.equal(store.setting(`archiveRetentionDays:${id}`,0),before);},changed={code:'retention_changed'},unconfirmed={code:'retention_confirmation_required'};
