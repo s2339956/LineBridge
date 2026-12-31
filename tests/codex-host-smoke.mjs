@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {runCodex} from '../client/codex.mjs';
-import {READ_TOOLS} from '../client/mcp.mjs';
+import {READ_TOOLS,KNOWLEDGE_TOOLS} from '../client/mcp.mjs';
 import {removeClientFixture} from './client-test-utils.mjs';
 import {syntheticCodexFiles} from './codex-test-utils.mjs';
 
@@ -25,5 +25,14 @@ try {
   assert.equal(entry.transport.args[3],'synthetic-only');assert.equal(entry.transport.args[5],'http://127.0.0.1:1');
   const removal=await cli(['preview','--action','uninstall','--scope','user']);await cli(['uninstall','--scope','user','--consent',removal.consent]);
   assert.equal(await readFile(join(directory,'config.toml'),'utf8'),original);
-  console.log(`${version}: generated stdio config and read allowlist parsed; exact original config restored. Disposable fixture only; no MCP server, credentials, LINE data, login or model request.`);
+  // 使用真實 Codex 的設定解析器，但只讀取暫存 CODEX_HOME，不啟動外部宿主。
+  const mode=[...args,'--tools','read-knowledge'],knowledge=await cli(['preview',...mode]);
+  await cli(['install',...mode,'--consent',knowledge.consent]);
+  const enabled=JSON.parse(codex(['mcp','get','linebridge','--json']));
+  assert.deepEqual(enabled.enabled_tools,[...READ_TOOLS,...KNOWLEDGE_TOOLS]);
+  assert.ok(enabled.transport.args.includes('read-knowledge'));
+  const cleanup=await cli(['preview','--action','uninstall','--scope','user']);
+  await cli(['uninstall','--scope','user','--consent',cleanup.consent]);
+  assert.equal(await readFile(join(directory,'config.toml'),'utf8'),original);
+  console.log(`${version}: read and read-knowledge allowlists parsed. Exact original config restored. Disposable fixture only. No MCP server, credentials, LINE data, login or model request.`);
 } finally {await removeClientFixture(directory);}

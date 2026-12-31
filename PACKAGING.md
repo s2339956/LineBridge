@@ -167,6 +167,15 @@ Keep backups on a trusted private volume. On macOS and Linux the vault key file 
 
 The backup is a private directory containing `manifest.json` and `data/`. The manifest records the source OS, exact relative file list, lengths, private modes and SHA-256 digests. Creation preserves a committed SQLite WAL/SHM set when present, excludes only runtime maintenance/service/tray/PID/lease/log files, and retains persistent connector and migration data. It checks free space before copying, writes files with streaming hashes and removes its incomplete marker only on success. Failed operations may leave a private partial directory with the marker. Inspect it manually and use a new path on retry. A missing or different source OS is rejected before restore.
 
+The copied SQLite data also includes the local knowledge tables and derived
+progress. The backup must include exactly one matching vault key (`vault-key.bin`
+or `vault-key.dpapi`); the key is required to verify encrypted messages,
+settings and knowledge records, and the complete backup must stay private. The
+dashboard's knowledge clear operation changes only the live database: it does
+not rewrite, delete or sanitize an existing backup directory. Older snapshots,
+including legacy `before-archive` copies, remain independent point-in-time
+copies and may predate later knowledge records.
+
 `backup verify` first checks the root shape, manifest scope, links, file list and every digest. It then copies the data to a separate private temporary directory before opening SQLite, so recovery or checkpoint work cannot modify the backup. Verification requires SQLite integrity and foreign-key checks, two-way equality between message and FTS rowids, and successful decryption of every message, account secret and known encrypted tunnel setting with the bundled vault key. JSON reports `ciphertext: "none"` when no encrypted records exist; it never returns keys, ciphertext or message bodies.
 
 Restore only to a new directory and verify it before starting any bundle:

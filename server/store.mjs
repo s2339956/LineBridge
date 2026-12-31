@@ -1,5 +1,7 @@
+import {initializeKnowledge} from './knowledge-store.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { clearCoverage,recordCoverage } from './coverage-history.mjs';
 
 // Expiry goes by archive time. The bounds drop five-digit, negative and epoch-reset years and
 // text that is no date: those come from a broken clock and must never delete anything.
@@ -19,6 +21,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at DESC);
       CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,cipher TEXT NOT NULL,at TEXT NOT NULL,unreadable INTEGER,UNIQUE(account_id,chat_id,message_id));
       CREATE INDEX IF NOT EXISTS messages_chat ON messages(account_id,chat_id,seq);
+      CREATE TABLE IF NOT EXISTS coverage_history(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,start_time TEXT NOT NULL,end_time TEXT,last_success TEXT,state TEXT NOT NULL CHECK(state IN ('observed','unknown','offline','off','gap')),reason TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS coverage_history_chat ON coverage_history(account_id,chat_id,start_time,id);
       CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(terms,content='',contentless_delete=1,detail=none,tokenize='ascii');
       CREATE TRIGGER IF NOT EXISTS messages_search_delete AFTER DELETE ON messages BEGIN DELETE FROM message_search WHERE rowid=old.seq; END;
       CREATE TABLE IF NOT EXISTS archive_tombstones(account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(account_id,chat_id,message_id)) WITHOUT ROWID;
@@ -32,6 +36,7 @@ export class Store {
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_account ON messages(account_id)');
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_archived ON messages(account_id,at)');
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_unreadable ON messages(account_id,chat_id) WHERE unreadable=1');
+    initializeKnowledge(this.db);
     // A process crash after dispatch leaves an unknown outcome; never resend it automatically.
     this.db.prepare("UPDATE sends SET state='unknown' WHERE state='pending'").run();
   }
@@ -51,7 +56,7 @@ export class Store {
   truncateWal() { try{return this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy===0;}catch{return false;} }
   // For synchronous background work: gives up at once instead of blocking the service on another program's lock.
   withoutWaiting(job) { const {timeout}=this.db.prepare('PRAGMA busy_timeout').get();this.db.exec('PRAGMA busy_timeout=0');try{return job();}finally{this.db.exec(`PRAGMA busy_timeout=${timeout}`);} }
-  removeAccount(id) { this.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`maskCodes:${id}`,`monitorRoomsSince:${id}`);this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);return this.truncateWal(); }
+  removeAccount(id) { this.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`maskCodes:${id}`,`monitorRoomsSince:${id}`);this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);clearCoverage(this,id);return this.truncateWal(); }
   archived(account,chat) { return {...this.db.prepare('SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS sequence FROM messages WHERE account_id=? AND chat_id=?').get(account,chat)}; }
   expired(account,before,sequence=Number.MAX_SAFE_INTEGER) { return {...this.db.prepare(`SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS sequence FROM messages WHERE ${EXPIRED}`).get(account,before,sequence)}; }
   // Call inside a transaction, with the audit record. The tombstones make the messages_tombstone
@@ -89,6 +94,7 @@ export class Store {
   // Undesignating a room drops its checkpoint so a later re-selection, even while
   // disconnected or across a restart, starts from a fresh baseline.
   designate(account,id,enabled) {
+    const wasEnabled=this.chat(account,id)?.enabled===1;
     this.db.prepare('UPDATE chats SET enabled=? WHERE account_id=? AND id=?').run(enabled ? 1 : 0,account,id);
     if(!enabled){
       this.deleteSecret(account,`monitor.square:${id}`);
@@ -96,6 +102,9 @@ export class Store {
       const key=`monitorRoomsSince:${account}`,coverage=this.setting(key,null);
       if(coverage&&typeof coverage==='object'&&!Array.isArray(coverage)&&Object.hasOwn(coverage,id)){delete coverage[id];this.setSetting(key,coverage);}
     }
+    // 取消指定後的歷史只能標成 off；不刪除既有區間，讓後續查詢看得出缺口。
+    const monitoring=this.setting(`monitor:${account}`,false)===true;
+    if(!enabled||!wasEnabled)recordCoverage(this,account,id,new Date().toISOString(),enabled&&monitoring?'unknown':'off',enabled&&monitoring?'chat_designated':'monitor_disabled');
     this.setSetting(`chatScopeRevision:${account}`,this.setting(`chatScopeRevision:${account}`,0)+1);
   }
   addToken(name,hash,grants,days) {
@@ -112,10 +121,11 @@ export class Store {
   touchToken(id) { this.db.prepare('UPDATE tokens SET last_used=? WHERE id=?').run(new Date().toISOString(),id); }
   audit(actor,action,account,chat,outcome,details=null) {
     const id=randomUUID();this.db.prepare('INSERT INTO audit(id,at,actor,action,account_id,chat_id,outcome,details) VALUES(?,?,?,?,?,?,?,?)').run(id,new Date().toISOString(),actor,action,account ?? null,chat ?? null,outcome,details===null?null:JSON.stringify(details));
-    // System debug records arrive every few seconds; cap them separately so they
-    // never evict the security trail (logins, grants, setup changes, revocations).
-    const debug=actor==='system'&&action.startsWith('debug.');
-    this.db.exec(`DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE ${debug?'':'NOT '}(actor='system' AND action LIKE 'debug.%') ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET 2000)`);return id;
+    // 批次整理、系統除錯與安全紀錄各保留 2,000 筆，避免大量歷史整理擠掉登入和撤權紀錄。
+    const debug="(actor='system' AND action LIKE 'debug.%')",batches="action IN ('knowledge.run','knowledge.auto','knowledge.commit')";
+    const scope=actor==='system'&&action.startsWith('debug.')?debug:
+      ['knowledge.run','knowledge.auto','knowledge.commit'].includes(action)?batches:`NOT (${debug} OR ${batches})`;
+    this.db.exec(`DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE ${scope} ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET 2000)`);return id;
   }
   audits(limit=80) { return this.db.prepare('SELECT * FROM audit ORDER BY at DESC,rowid DESC LIMIT ?').all(limit).map(({details,...row})=>({...row,...(details?{details:JSON.parse(details)}:{})})); }
   send(actor,key) { return this.db.prepare('SELECT * FROM sends WHERE actor=? AND key=?').get(actor,key); }

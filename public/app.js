@@ -7,6 +7,7 @@ import {icon,hydrateIcons} from './icons.js';
 import {accountName,chatName,senderName} from './names.js';
 import {createWizard} from './wizard.js';
 import {createArchive} from './archive.js';
+import {createKnowledge} from './knowledge.js';
 import {createDashboard} from './dashboard.js';
 import {createActivity} from './activity.js';
 import {talkDiagnosticMarkup,monitorHealthText,monitorHealthTone} from './talk-status.js';
@@ -78,12 +79,14 @@ function renderAccountHealth(a){
   const checked=$('#account-last-checked');if(checked)checked.textContent=short(a.lastChecked);
 }
 function switchTab(tab){
+  if(currentPage==='knowledge'&&tab!=='knowledge')knowledge.deactivate();
   if(tab==='setup'){openSetup();return;}
   currentPage=tab;document.body.dataset.page=tab;
   document.querySelectorAll('.nav').forEach(e=>{e.classList.toggle('active',e.dataset.tab===tab);if(e.dataset.tab===tab)e.setAttribute('aria-current','page');else e.removeAttribute('aria-current');});
   document.querySelectorAll('.page').forEach(e=>e.classList.toggle('active',e.id===tab));
   document.title=`${pageTitles[tab]} · LineBridge`;document.scrollingElement?.scrollTo(0,0);
   if(tab==='dashboard')dashboard.render();
+  if(tab==='knowledge')knowledge.render(true);
   if(tab==='accounts'&&!selectedAccount&&state?.accounts.length)action(async()=>{selectedAccount=state.accounts[0].id;await loadChats();renderAccounts();});
   if(tab==='accounts')flushDiscoveredChats();
   if(tab==='monitoring'){monitorAccount=monitorAccount||selectedAccount;renderMonitoring();action(()=>refreshMonitorFeed(true));}
@@ -99,7 +102,7 @@ function initializeStartup(){
   startupChecked=true;
   if(!state.accounts.length)openSetup();
 }
-const pageTitles={dashboard:'總覽',monitoring:'監控',archive:'搜尋',accounts:'聊天室',access:'AI 存取',tunnel:'雲端連線',activity:'紀錄'};
+const pageTitles={dashboard:'總覽',monitoring:'監控',archive:'搜尋',knowledge:'知識庫',accounts:'聊天室',access:'AI 存取',tunnel:'雲端連線',activity:'紀錄'};
 document.querySelectorAll('[data-tab]').forEach(e=>{e.setAttribute('aria-label',e.textContent.trim());e.title=e.textContent.trim();e.addEventListener('click',()=>switchTab(e.dataset.tab));});
 document.querySelectorAll('[data-close]').forEach(e=>e.addEventListener('click',()=>{$(`#${e.dataset.close}`).close();if(e.dataset.close==='account-dialog')wizard.cancelNewAccount();if(e.dataset.close==='secret-dialog')$('#new-secret').value='';}));
 $('#secret-dialog').addEventListener('close',()=>{$('#new-secret').value='';});
@@ -133,6 +136,7 @@ const wizard=createWizard({escape,action,nice,avatar,getState:()=>state,getSelec
 });
 const dashboard=createDashboard({getState:()=>state,escape});
 const archive=createArchive({api,action,escape,when,short,getState:()=>state,openChat:async(id,chat)=>{selectedAccount=id;selectedChat=chat;chatFilter='all';chatAiFilter='all';chatSearch='';sendAttempt=null;switchTab('accounts');await loadChats();renderAccounts();}});
+const knowledge=createKnowledge({api,action,escape,when,short,getState:()=>state,getSelection:()=>({accountId:selectedAccount,chatId:selectedChat})});
 $('#access-ai-instructions').innerHTML=aiInstructionsCard('access-ai-prompt');
 $('#account-dialog').addEventListener('cancel',()=>wizard.cancelNewAccount());
 
@@ -154,7 +158,7 @@ async function refresh(){
       }
     }
     flushDiscoveredChats();
-    renderRefreshSettings();renderAccounts();renderLocalAccess();renderTokens();activity.render();connections.render();renderMonitoring();dashboard.render();archive.render();if($('#setup-dialog').open)wizard.sync();renderAiInstructions($('#access-ai-instructions'),state,null,action);initializeStartup();
+    renderRefreshSettings();renderAccounts();renderLocalAccess();renderTokens();activity.render();connections.render();renderMonitoring();dashboard.render();archive.render();if(currentPage==='knowledge')knowledge.render(true);if($('#setup-dialog').open)wizard.sync();renderAiInstructions($('#access-ai-instructions'),state,null,action);initializeStartup();
     const base=state.tunnel.url || `http://127.0.0.1:${state.gateway.port}`;
     $('#mcp-url').textContent=`${base}/mcp`;$('#api-url').textContent=`${base}/openapi.json`;
     if(selectedAccount&&!state.accounts.some(a=>a.id===selectedAccount)){selectedAccount=null;selectedChat=null;chats=[];renderAccountPane();}

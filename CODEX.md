@@ -98,6 +98,28 @@ Both the adapter and Codex config enforce this explicit allowlist. New gateway
 tools are not automatically exposed. Reading messages/images may contact LINE
 under the gateway's normal rules; “read” is not an offline-only guarantee.
 
+The default catalog remains unchanged. To explicitly add the two local knowledge
+tools without exposing any LINE send tool, preview and install with
+`--tools read-knowledge`:
+
+```text
+linebridge codex preview --scope project --project PROJECT_DIR --profile EXISTING_PROFILE --url GATEWAY_ORIGIN --tools read-knowledge
+linebridge codex install --scope project --project PROJECT_DIR --profile EXISTING_PROFILE --url GATEWAY_ORIGIN --tools read-knowledge --consent PREVIEW_DIGEST
+```
+
+`read-knowledge` adds only `line_knowledge` and `line_save_knowledge` to the
+default read catalog. They read archived local knowledge, progress and cited
+sources, or save a server-bound local AI draft; they cannot send LINE messages,
+configure rooms, edit items or clear data through the adapter. `prepare`,
+`list`, `source` and `commit` still require the gateway's current chat scope and
+an administrator-selected valid writer; only `coverage` needs ordinary read
+scope. Non-administrators can read only their own unedited drafts. Re-read the
+returned prepare/progress result before continuing a batch. This changes only
+the reviewed Codex configuration; it does not update an already running
+LineBridge service, so verify the service version and route support separately.
+This mode is opt-in; `--tools read` remains the default and its tool list is
+unchanged.
+
 To expose `line_send_message` and `line_send_flex`, explicitly preview and install
 with `--tools read-send`. This does not create send grants or authorize a message.
 Every send still needs the user's exact destination/content approval, a stable

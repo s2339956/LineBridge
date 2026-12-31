@@ -13,9 +13,9 @@ Usage: linebridge [serve|tray|status|stop|shutdown] [options]
        linebridge backup create --data-dir DIR --output NEW_DIRECTORY
        linebridge backup verify --input BACKUP_DIRECTORY
        linebridge backup restore --input BACKUP_DIRECTORY --output NEW_DIRECTORY
-       linebridge discover|version|accounts|chats|read|refresh|search|events|send|send-flex|receipt|media|auth [options]
+       linebridge discover|version|accounts|chats|read|refresh|search|events|send|send-flex|receipt|media|knowledge|auth [options]
        linebridge codex preview|install|uninstall|verify [options]
-       linebridge mcp --profile NAME --url GATEWAY [--tools read|read-send]
+       linebridge mcp --profile NAME --url GATEWAY [--tools read|read-send|read-knowledge]
 
   serve                    Run in the foreground without a tray icon (default)
   tray                     Open the portable Windows/macOS tray launcher
@@ -51,7 +51,7 @@ Run on your PC and expose only the AI gateway through a tunnel.
 `;
 const invalidInput=message=>Object.assign(new Error(message),{code:'invalid_input'});
 const loginFailure=error=>({status:'error',error:['invalid_input','login_cancelled','password_input_failed'].includes(error?.code)?error.code:error?.code?.startsWith?.('ERR_PARSE_ARGS_')?'invalid_input':'service_unavailable'});
-const backupErrors=new Set(['invalid_input','invalid_path','invalid_backup','invalid_manifest','platform_mismatch','manifest_mismatch','hash_mismatch','missing_database','missing_vault','sqlite_invalid','foreign_key_mismatch','fts_mismatch','vault_mismatch','backup_busy','drain_unconfirmed','nested_path','unsupported_file','output_exists','source_changed','space_check_failed','insufficient_space','private_directory_failed']);
+const backupErrors=new Set(['invalid_input','invalid_path','invalid_backup','invalid_manifest','platform_mismatch','manifest_mismatch','hash_mismatch','missing_database','missing_vault','sqlite_invalid','foreign_key_mismatch','fts_mismatch','vault_mismatch','knowledge_mismatch','backup_busy','drain_unconfirmed','nested_path','unsupported_file','output_exists','source_changed','space_check_failed','insufficient_space','private_directory_failed']);
 const backupFailure=error=>({status:'error',error:error?.code?.startsWith?.('ERR_PARSE_ARGS_')?'invalid_input':backupErrors.has(error?.code)?error.code:'backup_failed'});
 async function main(){
   if(process.argv.some(arg=>/^--password(=|$)/.test(arg)))throw invalidInput('Never put a password on the command line. Run linebridge login without it for a hidden prompt, or use --password-stdin.');
@@ -131,7 +131,7 @@ if(!['win32','darwin','linux'].includes(process.platform)) {
   const {runCodex}=await import('../client/codex.mjs');process.exitCode=await runCodex(process.argv.slice(3));
 } else if(process.argv[2]==='mcp') {
   const {runMcp}=await import('../client/mcp.mjs');process.exitCode=await runMcp(process.argv.slice(3));
-} else if(['discover','version','accounts','chats','read','refresh','search','events','send','send-flex','receipt','media','auth'].includes(process.argv[2])) {
+} else if(['discover','version','accounts','chats','read','refresh','search','events','send','send-flex','receipt','media','knowledge','auth'].includes(process.argv[2])) {
   const {runCli}=await import('../client/cli.mjs');process.exitCode=await runCli(process.argv.slice(2));
 } else {
   try{await main();}catch(error){if(process.argv[2]==='login')console.log(JSON.stringify(loginFailure(error)));else if(process.argv[2]==='backup')console.log(JSON.stringify(backupFailure(error)));else console.error(error?.code==='EADDRINUSE'?`Port ${error.port??'requested'} is already in use. Check linebridge status. Choose free --admin-port and --gateway-port values; also leave gateway + 1 free for connector health. No ports were changed automatically.`:error?.status?`${error.code}: ${error.message}`:error.message??'LineBridge could not complete the command.');process.exitCode=1;}

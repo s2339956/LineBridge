@@ -1,3 +1,5 @@
+import {KnowledgeRunner} from './knowledge-runner.mjs';
+import {knowledgeRequest} from './knowledge.mjs';
 import { randomBytes, createHash, createHmac } from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import { z } from 'zod';
@@ -16,6 +18,7 @@ import {validateFlex,assertFlexTransport} from './flex.mjs';
 import {imageResult,audioResult,archivedMedia} from './media.mjs';
 import {cardKind} from './cards.mjs';
 import {maskCodes} from './mask-codes.mjs';
+import {recordMonitorCoverage} from './coverage-history.mjs';
 
 const accountInput=z.object({label:z.string().trim().min(1).max(80),kind:z.enum(['line','demo']).default('line'),device:z.enum(['IOSIPAD','DESKTOPWIN','ANDROIDSECONDARY']).default('IOSIPAD')}).strict();
 // The scope editors accept at most this many chats per grant.
@@ -109,6 +112,7 @@ export class Hub {
     Object.assign(this,{store,vault});
     this.debug=new DebugLogging(store);
     initializeSearch(store,vault);
+    this.knowledgeRunner=new KnowledgeRunner(this,adminActor);
     this.worker=new ProtocolWorker(store,vault,(id,chat,message)=>this.capture(id,chat,message));
     this.driverFactory=driverFactory ?? ((a,s,e)=>a.kind==='demo' ? new DemoDriver() : this.worker.driver(a,e));
     this.runtime=new Map();this.queues=new Map();this.retentionChanges=new Map();this.monitorQueues=new Map();this.rates=new Map();this.stopping=false;
@@ -205,8 +209,11 @@ export class Hub {
   async initialize() {
     // Reconnecting can take long, and clean-up covers disconnected accounts, so it does not wait for it.
     if(!this.stopping){this.retentionTimer=setInterval(()=>quietly(()=>{this.cleanExpired()?.catch(()=>{});}),RETENTION_CLEANUP_INTERVAL_MS);this.retentionTimer.unref();}
+    // 舊程序留下的開放區段不能跨服務世代延伸；重啟先封成離線，再由當代基準重新確認。
+    for(const account of this.store.accounts())if(this.store.setting(`monitor:${account.id}`,false)===true)recordMonitorCoverage(this.store,account.id,'offline','service_restart');
     await Promise.allSettled(this.store.accounts().filter(a=>a.connected || a.kind==='demo').map(a=>this.connect(a.id,false)));
     if(this.stopping)return;
+    this.knowledgeRunner.wake();
     this.timer=setInterval(()=>{void this.healthcheck();},ACCOUNT_CHECK_INTERVAL_MS);this.timer.unref();
   }
   async addAccount(input) {
@@ -227,7 +234,7 @@ export class Hub {
     driver=this.driverFactory(a,storage,{
       qr:url=>{if(this.runtime.get(id)===r) {void QRCode.toDataURL(url,{width:240,margin:2}).then(image=>{if(this.runtime.get(id)===r)r.qr=image;}).catch(()=>{if(this.runtime.get(id)===r){r.status='error';r.error='qr_render_failed';}});}},
       pin:pin=>{if(this.runtime.get(id)===r) r.pin=pin;},
-      fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';this.cancelHealth(r);r.status='error';r.error=error;if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
+      fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r.status='error';r.error=error;if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
       talkProgress:(value,revision)=>{
         if(this.runtime.get(id)===r&&!this.stopping&&revision===r.monitorRevision)recordTalkProgress(r,value);
       },
@@ -238,10 +245,11 @@ export class Hub {
           // 涵蓋時間寫入失敗仍保留待確認，下次 polling 再試，不能讓整個共用 worker 結束。
           try{this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());r.awaitingTalk=false;}catch{}
         }
-        if(stream.channel&&stream.status==='running'&&stream.ready===true){
+        if(stream.channel&&stream.status==='running'&&stream.ready===true&&r.status==='connected'){
           // 寫入失敗時保留待確認集合，由下次成功回報重試。
+          recordMonitorCoverage(this.store,id,'observed',stream.channel==='talk'?'talk_baseline':'openchat_baseline',stream.channel);
           quietly(()=>markRoomCoverage(this.store,id,r.awaitingCoverage,stream.channel));
-        }
+        }else if(stream.channel&&stream.status==='retrying'&&r.status==='connected')recordMonitorCoverage(this.store,id,'unknown','receiver_retry',stream.channel);
         r.monitorStreams??={};this.debug.poll(id,stream,r.monitorStreams[stream.channel]);r.monitorStreams[stream.channel]=stream;
       }
     });r.driver=driver;
@@ -250,7 +258,7 @@ export class Hub {
       if(this.runtime.get(id)!==r || this.stopping || r.status==='reconnecting') {driver.stop();return;}
       r.status='connected';r.qr=null;r.pin=null;r.lastChecked=new Date().toISOString();
       r.accountHealth={status:'healthy',lastAttemptAt:r.lastChecked,lastSuccessAt:r.lastChecked,lastFailure:null,consecutiveFailures:0,nextRetryAt:null};
-      this.store.connect(id,true);this.store.audit('local-admin','account.connect',id,null,'ok');
+      this.store.connect(id,true);recordMonitorCoverage(this.store,id,'unknown','connection_restored');this.store.audit('local-admin','account.connect',id,null,'ok');
       if(this.store.setting(`monitor:${id}`,false))await this.monitor(id,true,{restore:true});
     } catch(error) {
       if(this.runtime.get(id)!==r || this.stopping || r.status==='reconnecting') return;
@@ -258,7 +266,8 @@ export class Hub {
       // Only rejected credentials clear the saved connection. A transient resume failure retries
       // (auditing the first failure of a streak); an interactive QR attempt is never retried.
       if(auth||qr||!r.reconnectFailures)this.store.audit('local-admin','account.connect',id,null,'failed');
-      if(auth)this.store.connect(id,false);else if(!qr)this.retryConnect(id,r,error);
+      if(auth){this.store.connect(id,false);recordMonitorCoverage(this.store,id,'offline','login_required');}
+      else if(!qr)this.retryConnect(id,r,error);
     }
     return this.view(a);
   }
@@ -267,6 +276,7 @@ export class Hub {
   retryConnect(id,r,error){
     if(this.stopping)return;
     const failures=(r.reconnectFailures??0)+1,delay=Math.round(accountRetryDelay(failures)*this.jitter()),now=new Date().toISOString();
+    recordMonitorCoverage(this.store,id,'offline','connection_retry');
     r.status='reconnecting';r.reconnectFailures=failures;
     r.accountHealth={...r.accountHealth,status:'retrying',lastAttemptAt:now,consecutiveFailures:failures,nextRetryAt:new Date(Date.now()+delay).toISOString(),lastFailure:{at:now,...accountDiagnostic(error),retryInMs:delay}};
     clearTimeout(r.reconnectTimer);r.reconnectTimer=setTimeout(()=>{r.reconnectTimer=null;if(!this.stopping&&this.runtime.get(id)===r)void this.connect(id,false).catch(()=>{});},delay);r.reconnectTimer.unref();
@@ -277,7 +287,7 @@ export class Hub {
   }
   loginState(id) {this.record(id);const r=this.runtime.get(id);return {status:r?.status ?? 'disconnected',qr:r?.qr ?? null,pin:r?.pin ?? null,error:r?.error ?? null};}
   disconnect(id,forget=false) {
-    this.record(id);const r=this.runtime.get(id);this.cancelHealth(r);r?.driver?.stop();this.runtime.set(id,{status:'disconnected'});this.store.connect(id,false);
+    this.record(id);const r=this.runtime.get(id);recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r?.driver?.stop();this.runtime.set(id,{status:'disconnected'});this.store.connect(id,false);
     if(forget) this.store.deleteSecrets(id);
     this.store.audit('local-admin',forget?'account.forget':'account.disconnect',id,null,'ok');
   }
@@ -298,7 +308,7 @@ export class Hub {
     // false marks a start not yet confirmed; coverage begins when the receiver really starts, possibly at a later reconnect. Written first, so an interrupted enable cannot revive an old time.
     if(enabled&&fresh){this.store.setSetting(`monitorSince:${id}`,false);this.store.setSetting(monitorRoomCoverageKey(id),{});}
     if(!enabled)this.store.setSetting(monitorRoomCoverageKey(id),{});
-    this.store.setSetting(`monitor:${id}`,enabled);if(enabled&&fresh)this.store.setSetting(`talkGap:${id}`,null);
+    this.store.setSetting(`monitor:${id}`,enabled);recordMonitorCoverage(this.store,id,enabled?'unknown':'off',enabled?'monitor_starting':'monitor_disabled');if(enabled&&fresh)this.store.setSetting(`talkGap:${id}`,null);
     this.cancelDiscovery(r);
     // Apply the preference immediately (capture obeys it), but serialize worker
     // controls so a delayed start cannot run after a newer stop. Skip controls
@@ -317,7 +327,7 @@ export class Hub {
     try{await job;}
     // Only a start refused on a live connection turns the choice off. A failed restore or a lost
     // worker keeps it, so the reconnect that follows restores monitoring.
-    catch(error){if(!restore&&!this.stopping&&this.runtime.get(id)===r&&r?.status==='connected'&&this.store.setting(`monitorRevision:${id}`,0)===revision)this.store.setSetting(`monitor:${id}`,false);throw error;}
+    catch(error){if(!restore&&!this.stopping&&this.runtime.get(id)===r&&r?.status==='connected'&&this.store.setting(`monitorRevision:${id}`,0)===revision){this.store.setSetting(`monitor:${id}`,false);recordMonitorCoverage(this.store,id,'off','monitor_start_failed');}throw error;}
     finally{if(this.monitorQueues.get(id)===job)this.monitorQueues.delete(id);}
     if(this.store.setting(`monitorRevision:${id}`,0)===revision)this.scheduleDiscovery(id,true);
     this.store.audit('local-admin','monitor.toggle',id,null,enabled?'enabled':'disabled');
@@ -358,6 +368,7 @@ export class Hub {
     const generation=r.receiverUpdate=Symbol(),current=()=>this.runtime.get(id)===r&&r.receiverUpdate===generation&&!this.stopping;
     void Promise.resolve().then(()=>current()&&this.updateMonitor(id)).catch(()=>{
       if(!current())return;
+      recordMonitorCoverage(this.store,id,'unknown','receiver_retry');
       r.monitorStreams={worker:{status:'retrying'}};
       r.receiverTimer=setTimeout(()=>{if(current())this.refreshReceiver(id,attempt+1);},Math.min(60000,5000*2**attempt));r.receiverTimer.unref();
     });
@@ -412,6 +423,11 @@ export class Hub {
     if(latest)rows.reverse();
     const events=rows.map(row=>({sequence:row.seq,accountId:id,chatId:row.chat_id,chatName:row.name,chatKind:row.kind,receivedAt:row.at,message:this.present(actor,id,enrich(this.vault.unseal(row.cipher,`message:${row.event_id}`),row.kind,names))}));
     return {events,...(latest?{latest}:{}),cursor:events.at(-1)?.sequence??after,untrustedContent:true,retention:retentionDays(this.store,id)||null,notice:'Persistent local archive of monitored designated chats. Offline gaps depend on LINE replay availability.'};
+  }
+  knowledge(actor,input) {
+    const result=knowledgeRequest(this,actor,input);
+    if(input.action==='configure'||input.action==='clear')this.knowledgeRunner.wake();
+    return result;
   }
   search(actor,input) {
     const data=searchInput.parse(input),active=this.actor(actor);this.limit(actor);
@@ -779,7 +795,7 @@ export class Hub {
         r.accountHealth={...r.accountHealth,status:auth?'auth_invalid':'retrying',consecutiveFailures:failures,nextRetryAt:auth?null:new Date(Date.now()+retryInMs).toISOString(),lastFailure:{at:now,...diagnostic,elapsedMs:Date.now()-startedAt,retryInMs}};
         this.debug.record('account-refresh','failed',{status:r.accountHealth.status,failureKind:diagnostic.kind,durationMs:Date.now()-startedAt,retryInMs},id);
         r.error=auth?'login_required':'health_check_failed';
-        if(auth){r.status='error';this.cancelDiscovery(r);this.store.connect(id,false);r.driver.stop();}
+        if(auth){r.status='error';this.cancelDiscovery(r);this.store.connect(id,false);recordMonitorCoverage(this.store,id,'offline','login_required');r.driver.stop();}
         else {r.healthTimer=setTimeout(()=>{r.healthTimer=null;void this.probeAccount(id,r)?.catch(()=>{});},retryInMs);r.healthTimer.unref();}
       }finally{
         clearTimeout(timer);controller.signal.removeEventListener('abort',cancelled);
@@ -791,11 +807,12 @@ export class Hub {
   async healthcheck() {await Promise.allSettled([...this.runtime].map(([id,r])=>this.probeAccount(id,r)));}
   async drain() {
     if(this.draining)return this.draining;
-    this.stopping=true;clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values())this.cancelHealth(r);
+    for(const [id] of this.runtime)recordMonitorCoverage(this.store,id,'offline','service_shutdown');
+    this.stopping=true;this.knowledgeRunner.close();clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values())this.cancelHealth(r);
     this.draining=(async()=>{
       await Promise.all([this.worker.drain(),Promise.allSettled([...this.queues.values()].map(q=>q.tail)),Promise.allSettled([...this.monitorQueues.values()]),Promise.allSettled([this.retentionJob])]);
       for(const r of this.runtime.values())r.driver?.stop();
     })();return this.draining;
   }
-  close() {this.stopping=true;clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values()){this.cancelHealth(r);r.driver?.stop();}this.worker.close();}
+  close() {for(const [id] of this.runtime)recordMonitorCoverage(this.store,id,'offline','service_shutdown');this.stopping=true;this.knowledgeRunner.close();clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values()){this.cancelHealth(r);r.driver?.stop();}this.worker.close();}
 }

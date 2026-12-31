@@ -11,10 +11,12 @@ import {Cloudflare,CALLBACK} from './cloudflare.mjs';
 import {VERSION} from './version.mjs';
 import {LocalSetup} from './local-setup.mjs';
 import {ChatAccess} from './chat-access.mjs';
+import {queryInput,commitInput} from './knowledge-input.mjs';
 
 function freshQuery(req){if(req.query.fresh===undefined)return false;if(!['true','false'].includes(req.query.fresh))fail(400,'invalid_input','fresh must be true or false.');return req.query.fresh==='true';}
 // A body the JSON parser skipped (wrong or missing Content-Type) is rejected before any dispatch.
 function jsonBody(req){if(req.body===null||typeof req.body!=='object'||Array.isArray(req.body))fail(400,'invalid_json','Send a JSON object body with Content-Type: application/json.');return req.body;}
+function schemaBody(req,schema){const parsed=schema.safeParse(jsonBody(req));if(!parsed.success)fail(400,'invalid_input','Check the request fields and action.');return parsed.data;}
 function harden(app) {
   app.disable('x-powered-by');app.set('trust proxy',false);
   app.use((req,res,next)=>{
@@ -116,6 +118,7 @@ export function createApps({hub,tunnels,root,adminPort=3210,gatewayPort=3211,clo
   admin.put('/admin/accounts/:id/archive-retention',asyncRoute(async(req,res)=>res.json(await hub.setRetention(req.params.id,req.body))));
   admin.get('/admin/accounts/:id/events',(req,res)=>res.json(eventPage(hub,adminActor,req)));
   admin.post('/admin/messages/search',(req,res)=>res.json(hub.search(adminActor,req.body)));
+  admin.post('/admin/knowledge',(req,res)=>res.json(hub.knowledge(adminActor,jsonBody(req))));
   admin.get('/admin/accounts/:id/chats',(req,res)=>res.json(hub.chats(adminActor,req.params.id)));
   admin.post('/admin/accounts/:id/discover',asyncRoute(async(req,res)=>res.json(await hub.discover(req.params.id))));
   admin.post('/admin/accounts/:id/chats',(req,res)=>res.status(201).json(hub.addChat(req.params.id,req.body)));
@@ -194,6 +197,9 @@ export function createApps({hub,tunnels,root,adminPort=3210,gatewayPort=3211,clo
   gateway.get('/api/v1/accounts/:id/chats',(req,res)=>res.json(hub.chats(req.actor,req.params.id,{query:req.query.query,kind:req.query.kind})));
   gateway.get('/api/v1/accounts/:id/events',(req,res)=>res.json(eventPage(hub,req.actor,req)));
   gateway.post('/api/v1/messages/search',(req,res)=>res.json(hub.search(req.actor,jsonBody(req))));
+  // 路由先限制動作集合，避免用查詢端點夾帶 commit 或管理操作。
+  gateway.post('/api/v1/knowledge/query',(req,res)=>res.json(hub.knowledge(req.actor,schemaBody(req,queryInput))));
+  gateway.post('/api/v1/knowledge/commit',(req,res)=>res.json(hub.knowledge(req.actor,schemaBody(req,commitInput))));
   gateway.get('/api/v1/accounts/:id/chats/:chatId/messages',asyncRoute(async(req,res)=>res.json(await hub.read(req.actor,req.params.id,req.params.chatId,Number(req.query.limit ?? 30),req.query.cursor,freshQuery(req)))));
   gateway.post('/api/v1/accounts/:id/chats/:chatId/messages',asyncRoute(async(req,res)=>{const body=jsonBody(req);res.json(await hub.send(req.actor,req.params.id,req.params.chatId,body.text,req.headers['idempotency-key'],'text',{acknowledgeOaTransport:body.acknowledgeOaTransport}));}));
   gateway.get('/openapi.json',(req,res)=>res.json(openapi));

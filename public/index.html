@@ -10,6 +10,7 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/fonts/noto-sans-tc.css">
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/knowledge.css">
 <script src="/app.js" type="module"></script>
 </head>
 <body data-page="dashboard">
@@ -20,6 +21,7 @@
       <button class="nav active" data-tab="dashboard" data-icon="dashboard" aria-current="page"><span class="nav-label">總覽</span></button>
       <button class="nav" data-tab="monitoring" data-icon="pulse"><span class="nav-label">監控</span></button>
       <button class="nav" data-tab="archive" data-icon="search"><span class="nav-label">搜尋</span></button>
+      <button class="nav" data-tab="knowledge" data-icon="knowledge"><span class="nav-label">知識庫</span></button>
       <button class="nav" data-tab="accounts" data-icon="chats"><span class="nav-label">聊天室</span></button>
       <span class="nav-sep" aria-hidden="true"></span>
       <button class="nav" data-tab="access" data-icon="key"><span class="nav-label">AI 存取</span></button>
@@ -122,6 +124,13 @@
         <div class="empty"><span class="empty-icon" data-icon="search"></span><h3>搜尋已封存的訊息</h3><p>支援任何語言、片語與 emoji，不會連線至 LINE。</p></div>
       </div>
       <button class="btn more" id="archive-more" hidden>載入更早的訊息</button>
+    </section>
+
+    <section id="knowledge" class="page" aria-labelledby="knowledge-title">
+      <header class="page-head">
+        <div><h1 id="knowledge-title">知識庫</h1><p class="muted">把收訊整理成可核對的摘要、待辦、需求與報價</p></div>
+      </header>
+      <div id="knowledge-root"></div>
     </section>
 
     <section id="accounts" class="page">

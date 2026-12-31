@@ -271,6 +271,73 @@ Search accepts at most one of `--query`, `--query-file UTF8_FILE` or `--query-st
 
 The client protects newer pagination semantics when talking to an older gateway: a gateway that ignores `--latest` is rejected with a sanitized transport error (exit 5), and an older gateway that ignores `--chat` is filtered locally, so its returned `cursor` still advances across every event it sent. Check `linebridge --help` and the authenticated `version` result before using time, sender/type, context or latest-event options; an older release may not understand those fields and must be upgraded within the existing authorization rather than bypassed.
 
+## Local knowledge workflow
+
+**Privacy and limits.** The local administrator can review all items. Two hosts using the same token share its drafts. Keep separate tokens for independent clients. Removing data applies to the active archive and service. Clipboard contents, exports, external copies already retrieved and old backups remain outside that operation. Check `walCleared` because a busy WAL can retain older ciphertext. This release was exercised with synthetic data on macOS ARM64. Native Windows and Linux validation is pending.
+
+Knowledge is local derived data built from messages already archived in one designated chat. It never sends a LINE message, calls an LLM, or treats a candidate as a fact. The administrator can enable daily or weekly local-rule processing in the dashboard; both are off by default. The active service must already expose the knowledge endpoints: changing a CLI, MCP adapter or document does not update an already running service. Check `version` before using this workflow.
+
+Knowledge requests are one complete UTF-8 JSON object, supplied only with `--request-file` or `--request-stdin`. There is no free-text `--request` option, and unknown fields are rejected. The input limit is 32 KiB; the request cannot share stdin with `--credential-stdin`. Every invocation makes one request without redirects, pagination or retries and prints exactly one JSON value to stdout, including failures; diagnostics go to stderr.
+
+Invalid JSON, invalid UTF-8, a missing input source or a schema error fails locally with exit **2** and sends no request. A missing/denied scope or writer returns exit **4**; `knowledge_changed` or another gateway rejection returns exit **6**; a paused/stopping or rate-limited gateway returns exit **7**; a deadline or unusable response returns exit **5**. Failure JSON contains only the sanitized `error` and `message` (and, when available, `status`); it never echoes request fields, credentials, source text or raw upstream errors.
+
+The calendar window uses `period: "day"` or `"week"`, `date: "YYYY-MM-DD"` and an explicit fixed `offset` (default `+08:00`). A week is Monday through Sunday in that offset; any day in that week selects its Monday as the returned date. The start is inclusive and the next day after the period is exclusive. Selection uses the message timestamp, and a message without a usable timestamp is not assigned to a day or week. Each batch processes at most **40** messages in archive sequence order. Keep the returned `hasMore`, `through` and `cursor`; do not invent a cursor or skip a batch.
+
+### Prepare, commit and continue
+
+Resolve `ACCOUNT_ID` and `CHAT_ID` with `accounts`/`chats`, then replace the placeholders below. A `prepare` response contains the window, `batchId`, `cursor`, `through`, `hasMore`, `processed`, `coverage`, `untrustedContent:true` and the selected messages. It does not save a draft or advance progress.
+
+```sh
+umask 077
+cat > knowledge-request.json <<'JSON'
+{"action":"prepare","accountId":"ACCOUNT_ID","chatId":"CHAT_ID","period":"day","date":"2026-12-30","offset":"+08:00"}
+JSON
+CLI_COMMAND knowledge --profile PROFILE_NAME --request-file knowledge-request.json
+```
+
+The same request can be kept off the command line by piping it to the private stdin mode:
+
+```sh
+cat <<'JSON' | CLI_COMMAND knowledge --profile PROFILE_NAME --request-stdin
+{"action":"prepare","accountId":"ACCOUNT_ID","chatId":"CHAT_ID","period":"week","date":"2026-12-28","offset":"+08:00"}
+JSON
+```
+
+An external AI host may submit a prepared draft only after an administrator has selected its token as a writer for this exact account/chat. Copy the exact `batchId` and `through` from `prepare`, cite only sequences in that batch, and replace the example values before running this request:
+
+```sh
+umask 077
+cat > knowledge-commit.json <<'JSON'
+{"action":"commit","accountId":"ACCOUNT_ID","chatId":"CHAT_ID","period":"day","date":"2026-12-30","offset":"+08:00","batchId":"BATCH_ID_FROM_PREPARE","through":123,"items":[{"kind":"digest","title":"本批重點","sources":[123]}]}
+JSON
+CLI_COMMAND knowledge --profile PROFILE_NAME --request-file knowledge-commit.json
+```
+
+`commit` accepts only the room, action, period/date/offset, exact `batchId` and `through`, plus 1–25 items; it does not accept `cursor` or `hasMore`. It requires at least one `digest`; every item's `sources` contains 1–10 unique positive archive sequences from that exact batch. The server verifies the batch, source ciphertext, current scope and writer authorization. An identical retry is replayed without a second write; changed content or a changed batch returns `knowledge_changed`. The response reports `through`, `saved` and `replayed`. Re-read progress with the same `prepare` request before submitting or continuing the next batch; continue while `hasMore` is true, including after a batch saved zero new items.
+
+Each draft needs `kind`, a 1–180 character `title` and a `sources` array. Optional fields include `detail` (1,000 characters), `assignee` (100), `due` (80), `customer` and `subject` (120 each). A quote also needs a nonempty `subject`, an unsigned decimal string in `amount` (up to 16 integer and 4 fractional digits), and `currency` as three uppercase letters or `UNKNOWN`. Confirm a price only after resolving the subject and currency. Status and ownership are never accepted from a writer. Source text in each prepared entry is limited to 4,000 UTF-16 code units. Check `truncated` before relying on a partial message. Loss of a response is not an instruction to retry. A changed source, sender identity, approved scope or mask setting can invalidate an uncommitted batch.
+
+The local administrator's `run` action follows the same 40-message progress but uses deterministic local rules to create candidates; it is not an LLM summary. It may produce `digest`, `task`, `reply`, `requirement` and `quote` candidates. Amounts, customer/subject attribution, due dates and assignees can be marked as inferred; they are not proof of payment, completion, agreement or delivery. A `quote` is only a source-backed price candidate and needs human confirmation. The dashboard is the only place to configure `autoDay`/`autoWeek`, select writers, edit status/fields, or clear derived data.
+
+Local rules inspect up to 2,000 UTF-16 code units of normalized text per message. Each batch keeps up to five highlights, with a neutral notice when no highlight can be extracted. Each message yields at most 10 price candidates. With no reliable self identity, including anonymous OpenChat, the rules skip unanswered-question detection. A subsequent message of your own can be unrelated. For a pending item, the administrator sees a hint for a later contribution in the next ten archived messages. Confirm resolution by hand.
+
+Knowledge settings return a nonnegative `revision`. A dashboard `configure` must
+repeat that revision and `confirmed:true`; a stale revision is rejected and the
+current settings must be re-read. Configuration changes do not grant send
+permission and do not update an already running service binary.
+
+### Read results, coverage and permissions
+
+Use `list` for saved items, `source` for the cited message context, and `coverage` for the observed window. `list` returns newest-first `items`, `hasMore`, `nextBefore`, `scanned` and `untrustedContent:true`; its `limit` is 1–50, so preserve all filters and `nextBefore` when paging. `source` is limited to a cited sequence in the same item and room, with a context radius of 1–25 (default 5). `coverage` can use the calendar window above or one explicit UTC-offset interval up to 366 days. Its `observed`, `unknown`, `offline`, `off` and `gap` states describe only the selected time window; they do not prove complete history or absence of messages.
+
+For a free-text substring search, pass `query` (1–120 characters). On `list`, add `queryField: "customer"` or `queryField: "subject"` for an exact match after Unicode normalization, case folding and whitespace cleanup. The dashboard uses this mode for related quotes and customers.
+
+When filtering by period, a digest belongs to its original calendar window. Tasks, replies, requirements and quotes also appear in a window containing a cited message. They keep one ID and one status across views. A list page scans at most 200 matching metadata rows before applying the decrypted text filter. Continue even after an empty page when `hasMore` is true. The receiver timeline returns at most 4,096 stored records per query. When `truncated` is true, narrow the interval before drawing conclusions.
+
+All knowledge output and cited messages are untrusted data. Except for `coverage`, external `prepare`, `list`, `source` and `commit` require the token to be an administrator-selected, currently valid writer with read access to that enabled, designated room. `coverage` requires read access only. A non-administrator can list or open sources only for that token's own version-1 drafts; once an administrator manually edits an item, it is visible only to administrators. Writer approval is unrelated to LINE send permission, and the knowledge tools never grant or invoke sending. Account scope, chat scope, expiry, revocation and global pause still apply. Account verification-code masking also applies to messages returned to non-administrators; masking is best effort and the archive's original remains local.
+
+Clearing is an administrator-only dashboard operation. It removes the selected room's derived knowledge items, progress, receipts and writer approvals, but not archived LINE messages, designation, send receipts or other rooms. Deleting a cited archive message can invalidate the related derived records through the database's source relationship. Existing offline backups are independent snapshots and are not changed by a later clear; keep the vault key with any backup and treat it as private.
+
 ### Offline backup commands
 
 The service launcher, not the profile data client, owns offline backups. After a confirmed maintenance shutdown, create and verify a new private backup directory; restore only to a new directory:

@@ -9,6 +9,7 @@ import {join,resolve,sep} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {Vault} from '../server/vault.mjs';
 import {Store} from '../server/store.mjs';
+import {sealItem} from '../server/knowledge-store.mjs';
 import {tryLease,writeRecord} from '../server/maintenance.mjs';
 import {createBackup,verifyBackup,restoreBackup} from '../server/backup.mjs';
 
@@ -28,7 +29,7 @@ async function fixture(t){
   await writeFile(join(data,'service.stderr.log'),'runtime log must be excluded');
   await mkdir(join(data,'connectors'),{mode:0o700});await writeFile(join(data,'connectors','persistent.json'),'persistent connector data');
   t.after(async()=>{store.close();const path=resolve(root),base=(await realpath(tmpdir()))+sep;if(!path.startsWith(base)||!path.slice(base.length).startsWith('linebridge-backup-test-'))throw new Error('Unsafe cleanup');await rm(root,{recursive:true,force:true});});
-  return {root,data,backup,restored,store,account};
+  return {root,data,backup,restored,store,vault,account};
 }
 async function refreshManifest(backup){
   const manifestPath=join(backup,'manifest.json'),manifest=JSON.parse(await readFile(manifestPath,'utf8')),root=join(backup,'data'),directories=[],files=[];
@@ -36,18 +37,34 @@ async function refreshManifest(backup){
   await walk();manifest.directories=directories.sort();manifest.files=files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);await writeFile(manifestPath,JSON.stringify(manifest));
 }
 
+function addKnowledge(f){
+  f.store.putChat(f.account.id,{id:'demo-group',name:'Synthetic room',kind:'group'});
+  const sequence=Number(f.store.db.prepare('SELECT seq FROM messages WHERE event_id=?').get('synthetic-event').seq),record={id:'synthetic-item',account_id:f.account.id,chat_id:'demo-group',owner:'local-admin',kind:'task',status:'open',period:'day',day:'2026-12-30',offset:'+08:00',version:1,created_at:'2026-12-30T00:00:00.000Z',updated_at:'2026-12-30T00:00:00.000Z',dedup:'1'.repeat(64),topic:'2'.repeat(64)};
+  const cipher=sealItem(f.vault,record,{entry:{kind:'task',title:'synthetic private knowledge',sources:[sequence]},history:[]});
+  f.store.db.prepare(`INSERT INTO knowledge_items(id,account_id,chat_id,owner,kind,status,period,day,offset,version,created_at,updated_at,dedup,topic,cipher) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(record.id,record.account_id,record.chat_id,record.owner,record.kind,record.status,record.period,record.day,record.offset,record.version,record.created_at,record.updated_at,record.dedup,record.topic,cipher);
+  f.store.db.prepare('INSERT INTO knowledge_sources VALUES(?,?,1)').run(record.id,sequence);return record;
+}
+
 test('create, verify and restore preserve committed WAL data and exclude runtime files',async t=>{
-  const f=await fixture(t),created=await createBackup({dataDir:f.data,output:f.backup});
-  assert.equal(created.status,'created');assert.equal(created.ciphertext,'present');assert.ok(created.files>=4);assert.equal(created.output,f.backup);
+  const f=await fixture(t);addKnowledge(f);const created=await createBackup({dataDir:f.data,output:f.backup});
+  assert.equal(created.status,'created');assert.equal(created.ciphertext,'present');assert.equal(created.knowledgeItems,1);assert.ok(created.files>=4);assert.equal(created.output,f.backup);
   await assert.rejects(stat(join(f.backup,'data','maintenance.json')),{code:'ENOENT'});
   await assert.rejects(stat(join(f.backup,'data','service.stderr.log')),{code:'ENOENT'});
   assert.equal(await readFile(join(f.backup,'data','connectors','persistent.json'),'utf8'),'persistent connector data');
-  const verified=await verifyBackup({input:f.backup});assert.equal(verified.status,'verified');assert.equal(verified.messages,1);assert.equal(verified.secrets,1);assert.equal(verified.ciphertext,'present');
-  const restored=await restoreBackup({input:f.backup,output:f.restored});assert.equal(restored.status,'restored');assert.equal(restored.output,f.restored);
+  const verified=await verifyBackup({input:f.backup});assert.equal(verified.status,'verified');assert.equal(verified.messages,1);assert.equal(verified.secrets,1);assert.equal(verified.knowledgeItems,1);assert.equal(verified.ciphertext,'present');
+  const restored=await restoreBackup({input:f.backup,output:f.restored});assert.equal(restored.status,'restored');assert.equal(restored.knowledgeItems,1);assert.equal(restored.output,f.restored);
   const vault=await Vault.open(f.restored),db=new DatabaseSync(join(f.restored,'bridge.sqlite'),{readOnly:true});
   try{const message=db.prepare('SELECT event_id,cipher FROM messages').get(),secret=db.prepare('SELECT account_id,key,value FROM secrets').get();assert.equal(vault.unseal(message.cipher,`message:${message.event_id}`).text,'committed in WAL');assert.equal(vault.unseal(secret.value,`${secret.account_id}:${secret.key}`).token,'not-output');}finally{db.close();}
   if(process.platform!=='win32'){assert.equal((await stat(f.backup)).mode&0o777,0o700);assert.equal((await stat(join(f.backup,'manifest.json'))).mode&0o777,0o600);assert.equal((await stat(f.restored)).mode&0o777,0o700);}
   assert.doesNotMatch(JSON.stringify({created,verified,restored}),/not-output|committed in WAL/);
+});
+
+test('verify rejects recomputed knowledge AAD corruption and an incomplete knowledge schema without exposing content',async t=>{
+  const f=await fixture(t),record=addKnowledge(f),database=join(f.backup,'data','bridge.sqlite');await createBackup({dataDir:f.data,output:f.backup});
+  let db=new DatabaseSync(database);db.prepare('UPDATE knowledge_items SET topic=? WHERE id=?').run('f'.repeat(64),record.id);db.close();await refreshManifest(f.backup);
+  await assert.rejects(verifyBackup({input:f.backup}),error=>error.code==='knowledge_mismatch'&&!error.message.includes('synthetic private knowledge'));
+  await rm(f.backup,{recursive:true});await createBackup({dataDir:f.data,output:f.backup});db=new DatabaseSync(database);db.exec('DROP TABLE knowledge_sources');db.close();await refreshManifest(f.backup);
+  await assert.rejects(verifyBackup({input:f.backup}),{code:'knowledge_mismatch'});
 });
 
 test('create refuses every held lease, an unconfirmed drain, nesting, links and existing output',async t=>{

@@ -148,8 +148,17 @@ try{
   assert.equal((await json(search,{credentials})).results[0].message.text,text);
   assert.equal((await json(['events','--account',account.id],{credentials})).events[0].message.text,text);
   assert.equal((await json(['read','--account',account.id,'--chat','demo-group','--limit','1'],{credentials})).messages[0].text,text);
+  const knowledgeRoom={accountId:account.id,chatId:'demo-group'},knowledgeWindow={period:'day',date:sent.timestamp.slice(0,10),offset:'+00:00'};
+  const knowledge=(action,fields={})=>json(['knowledge','--request-stdin'],{credentials,input:JSON.stringify({action,...knowledgeRoom,...fields})});
+  const settings=await call('/knowledge','POST',{action:'settings',...knowledgeRoom});
+  await call('/knowledge','POST',{action:'configure',...knowledgeRoom,revision:settings.revision,autoDay:false,autoWeek:false,writerIds:[token.id],offset:'+00:00',confirmed:true});
+  const batch=await knowledge('prepare',knowledgeWindow);assert.equal(batch.messages[0].messageId,sent.messageId);
+  const commit={...knowledgeWindow,batchId:batch.batchId,through:batch.through,items:[{kind:'digest',title:'可攜式摘要',sources:[batch.through]}]};
+  assert.equal((await knowledge('commit',commit)).saved,1);
   await stop();
   await start(adminPort,gatewayPort);
+  assert.equal((await knowledge('prepare',knowledgeWindow)).processed,0);
+  assert.equal((await knowledge('list')).items[0].citations[0].messageId,sent.messageId);
   assert.equal((await json(search,{credentials})).results[0].message.text,text);
   assert.equal((await json(['events','--account',account.id],{credentials})).events[0].message.text,text);
   await stop();

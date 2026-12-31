@@ -25,7 +25,8 @@ const errors = {
   gateway_paused:'The operator has paused client access.', upstream_unavailable:'The upstream operation is unavailable.', access_not_configured:'Cloudflare Access is not configured.',
   service_stopping:'The LineBridge service is stopping. Wait until it is running again; nothing was dispatched.',
   local_profile_only:'This local profile works only for direct loopback clients, not through a tunnel or proxy.',
-  cursor_unsupported:'Cursors apply only to OpenChat reads; personal chats return recent messages only.'
+  cursor_unsupported:'Cursors apply only to OpenChat reads; personal chats return recent messages only.',
+  knowledge_denied:'The knowledge draft is not enabled for this account and chat.', knowledge_changed:'The knowledge result or source batch changed. Re-read progress before continuing.', knowledge_not_found:'The requested knowledge item or source was not found in this chat.'
 };
 // The gateway raises these only before a send is reserved (admission, auth and
 // pause middleware, or hub checks ahead of dispatch), so a 5xx carrying one is a

@@ -76,6 +76,34 @@ An account's [archive retention limit](SEARCH.md#archive-retention-limit) can on
 
 LineBridge exposes stateless Streamable HTTP MCP at the gateway's `/mcp` endpoint, using JSON responses. A local Codex host on Windows/macOS can use the supported [preview/install/verify/uninstall flow](CODEX.md): its stdio adapter reuses an existing protected profile, defaults to read tools, and requires explicit consent for persistent configuration. Other compatible HTTP MCP clients can use `/mcp` with a scoped Bearer token supplied through private credential settings; include Cloudflare Access credentials when required. The adapter is a local process and does not register a cloud Dot/ChatGPT connector.
 
+The stdio adapter's `--tools read-knowledge` mode is an explicit opt-in. It
+adds only `line_knowledge` and `line_save_knowledge` to the unchanged default
+read catalog; it does **not** expose `line_send_message` or `line_send_flex`.
+Saving is a local AI-draft write, not a LINE send. `prepare`, `list`, `source`
+and `commit` all require the current chat read scope plus an
+administrator-selected valid writer; only `coverage` is read-only with the
+ordinary chat read scope. A non-administrator can read only its own unedited
+drafts, while manually edited items are administrator-only. `--tools read`
+remains the default, and `--tools read-send` remains the separate explicit mode
+for LINE sends with its existing approval and idempotency rules. HTTP MCP keeps
+the gateway's full reviewed catalog, but its knowledge endpoints also cannot
+configure, clear or send.
+
+The local dashboard's knowledge panel controls each room's `autoDay`,
+`autoWeek`, fixed `offset` and writer list. Automatic processing is off by
+default, uses Monday-start calendar weeks and batches of at most 40 archived
+messages. A setting `revision` is checked on every configuration change; a
+stale revision must be re-read before saving. Writers are valid non-expired
+read tokens for that room, not send grants. Knowledge candidates and sources
+are untrusted; account/chat scope, masking, expiry, revocation and global pause
+still apply. The dashboard's clear operation removes only that room's derived
+knowledge items, progress, receipts and writer approvals, not archived LINE
+messages or send records.
+
+Installing a Codex entry, changing MCP options or updating these documents does
+not update an already running LineBridge service. Verify the service version
+and its knowledge route support separately before selecting `read-knowledge`.
+
 An AI with terminal access on the same Windows/Mac computer can use the existing protected CLI profile without MCP registration or a tunnel. A cloud-only agent needs a reachable HTTPS gateway and separately authorized credentials; the local wizard profile cannot be used through a tunnel. Linux hosts can use HTTP/MCP clients, and the supported LineBridge CLI and service now run on Linux too (headless `serve`; no tray). Creating a tunnel or granting remote access requires the user's authorization and is not implied by local installation.
 
 ## Test from the cloud VM

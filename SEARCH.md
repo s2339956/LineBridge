@@ -12,6 +12,37 @@ In the dashboard, open a chat under **聊天室** and choose **刪除本機封�
 
 LineBridge keeps the account, chat and message ID of each deleted message, without its text, sender or time, so a replay, refresh or later monitoring cannot archive it again. These records are removed with the account. Reads that show live messages straight from LINE may still show a deleted message, but do not store it. Deleting changes no designation, grant, receiver cursor or send receipt, and sequence numbers are never reused; `monitor.lastSequence` is the newest remaining message, so it can decrease. The audit log records the account, chat, outcome and number deleted.
 
+## Deleting derived knowledge data
+
+**Privacy and limits.** The local administrator can review all items. Two hosts using the same token share its drafts. Keep separate tokens for independent clients. Removing data applies to the active archive and service. Clipboard contents, exports, external copies already retrieved and old backups remain outside that operation. Check `walCleared` because a busy WAL can retain older ciphertext. This release was exercised with synthetic data on macOS ARM64. Native Windows and Linux validation is pending.
+
+The dashboard's knowledge panel can clear one chat's derived knowledge items,
+processing progress, commit receipts and writer approvals after a preview and
+explicit confirmation. It does **not** delete archived LINE messages, source
+sequences, chat designation, send receipts or data from another chat. The
+operation also disables that chat's automatic knowledge processing and resets
+its knowledge settings to their safe defaults. There is no knowledge-clear
+operation in the gateway API, MCP catalog or CLI data client.
+
+Deleting an archived source message through chat-archive deletion or retention
+cleanup can cascade to knowledge items that cite it, together with their
+progress and commit receipts. This is a consequence of the source relationship,
+not a LINE deletion; live reads may still show the upstream message, and the
+message is not archived again after local deletion. Scope and account-level
+verification-code masking still apply when knowledge messages or cited sources
+are returned, so a masked response is not a way to recover the original code.
+
+The service encrypts titles, amounts, descriptions, editing history and other free text with the existing vault. Room and owner identifiers, classification, status, window, sequence links and revision metadata support access checks and filtering. Each external draft depends on every input in the prepared batch, even messages outside its displayed citations. Deleting a dependency invalidates those items and resets the affected room’s progress so enabled schedules can review surviving messages. A schedule starts at the current day or Monday of the current week when enabled. It checks for additional work about once per minute while idle. Bulk processing, system debug events and the security audit trail each retain up to 2,000 entries.
+
+The stopped-service offline backup includes the knowledge tables in the
+encrypted SQLite data and requires the matching vault key. Keep the database
+and key together and private. Clearing the current chat does not rewrite,
+delete or sanitize any existing backup, including older snapshots; an older
+snapshot is an independent point-in-time copy and may not contain knowledge
+records created later. Follow [offline backup](CLI.md#offline-backup-commands)
+and [upgrade backup and rollback](PACKAGING.md#upgrade-backup-and-rollback)
+before any destructive archive or derived-data operation.
+
 ## Archive retention limit
 
 Under **監控**, **封存保留 … 天** sets how many days the selected account's archived messages are kept: a whole number from 0 to 3650. The default, 0, keeps everything, and so does a stored value that cannot be read or is invalid. Age counts from when the message was **archived on this computer** (`receivedAt` in events), not from LINE's message time, which can be missing.

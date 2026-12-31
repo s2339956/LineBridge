@@ -42,10 +42,13 @@ try {
   const maintenanceHelp=execFileSync(process.execPath,[bin,'shutdown','--help'],{cwd:directory,env,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
   assert.match(maintenanceHelp,/shutdown/);assert.match(maintenanceHelp,/--resume/);assert.match(maintenanceHelp,/維護關閉/);
   for(const file of ['maintenance.mjs','rpc-metadata.mjs'])assert.ok((await readFile(join(directory,'node_modules/line-bridge/server',file))).length>0);
-  for(const command of ['media','send-flex']){
+  for(const command of ['media','send-flex','knowledge']){
     const result=execFileSync(process.execPath,[bin,command,'--help'],{cwd:directory,env,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
     assert.ok(JSON.parse(result).commands.includes(command));
   }
+  // 全新安裝應能載入知識查詢 schema，錯誤輸入必須在存取憑證前拒絕。
+  const knowledge=spawnSync(process.execPath,[bin,'knowledge','--request-stdin'],{cwd:directory,env,input:'{"action":"configure"}',encoding:'utf8',windowsHide:true});
+  assert.equal(knowledge.status,2);assert.equal(JSON.parse(knowledge.stdout).error,'invalid_input');
   const invalid=spawnSync(process.execPath,[bin,'send','--text','synthetic'],{cwd:directory,env,encoding:'utf8',windowsHide:true});
   assert.equal(invalid.status,2);assert.equal(JSON.parse(invalid.stdout).error,'invalid_input');
   // The public npm bin shim must be present on each platform.

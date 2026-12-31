@@ -10,7 +10,7 @@ import {resolve} from 'node:path';
 import {imageResult,audioResult} from '../server/media.mjs';
 import {validateTimeRange} from '../public/search-time.js';
 
-export const DATA_COMMANDS = ['discover','version','accounts','chats','read','refresh','search','events','send','send-flex','receipt','media','auth'];
+export const DATA_COMMANDS = ['discover','version','accounts','chats','read','refresh','search','events','send','send-flex','receipt','media','knowledge','auth'];
 const common = ['profile','url','timeout-ms','credential-stdin'];
 const commandOptions = {
   discover:['data-dir'],
@@ -20,12 +20,12 @@ const commandOptions = {
   send:['account','chat','key','text','text-file','stdin','acknowledge-oa-transport'],
   'send-flex':['account','chat','key','payload','payload-file','stdin'],
   receipt:['account','chat','key','text','text-file','stdin','acknowledge-oa-transport','payload','payload-file'],
-  media:['account','chat','message','output'],
+  media:['account','chat','message','output'], knowledge:['request-file','request-stdin'],
   auth:['token-stdin']
 };
 // Same normalization as the gateway's chat-name filter (NFKC, case- and space-insensitive).
 const nameKey=text=>String(text??'').normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
-const booleans = new Set(['help','credential-stdin','token-stdin','query-stdin','stdin','acknowledge-oa-transport']);
+const booleans = new Set(['help','credential-stdin','token-stdin','query-stdin','request-stdin','stdin','acknowledge-oa-transport']);
 const RECEIPT_STATES = new Set(['accepted','pending','rejected','unknown','not_found']);
 const FLEX_ISSUES = {invalid_type:'missing or wrong type',invalid_value:'unsupported value',too_big:'too long or too many items',too_small:'empty or too short',unrecognized_keys:'unsupported field',invalid_union:'unsupported type',custom:'must be an https URL'};
 export const HELP = `LineBridge ${VERSION} data client (Node.js 24+, Windows/macOS/Linux)
@@ -42,6 +42,7 @@ export const HELP = `LineBridge ${VERSION} data client (Node.js 24+, Windows/mac
                     [--start-time TIMESTAMP] [--end-time TIMESTAMP]
                     [--sender-id ID] [--content-type TYPE]
   linebridge search --account ACCOUNT --chat CHAT --around SEQUENCE [--radius 5]
+  linebridge knowledge (--request-file UTF8_JSON | --request-stdin)
   linebridge send --account ACCOUNT --chat CHAT --key IDEMPOTENCY_KEY
                   (--text TEXT | --text-file UTF8_FILE | --stdin) [--acknowledge-oa-transport]
   linebridge auth enroll --url GATEWAY (--token-stdin | --credential-stdin)
@@ -62,6 +63,11 @@ Version checks the connected gateway app; --version prints the installed CLI ver
 Use --latest 1-100 alone for recent events, then --after with the returned cursor.
 Search needs text, a time bound, sender, type or an anchor in a single chat.
 Use --query-file UTF8_FILE or --query-stdin instead of --query for free text.
+Knowledge accepts one complete UTF-8 JSON request through --request-file or a
+private --request-stdin pipe. It validates queryInput or commitInput first,
+uses one POST without retries, and limits the request to 32 KiB. Knowledge
+commit writes an approved local draft only; re-read returned progress before
+continuing. Knowledge tools never send LINE messages.
 Context accepts 1-25 neighbours per side. Other filters cannot accompany --around.
 Search time bounds use message timestamps: start inclusive, end exclusive.
 Use YYYY-MM-DDTHH:mm:ss[.SSS] with Z or an explicit UTC offset (e.g. +08:00).
@@ -91,7 +97,7 @@ Letter Sealed. Personal Talk only; OpenChat Flex is blocked pending verification
 
 function parse(argv) {
   const command=argv[0];
-  if(!DATA_COMMANDS.includes(command))usage('Use discover, version, accounts, chats, read, refresh, search, events, send, send-flex, receipt, media or auth. See --help.');
+  if(!DATA_COMMANDS.includes(command))usage('Use discover, version, accounts, chats, read, refresh, search, events, send, send-flex, receipt, media, knowledge or auth. See --help.');
   const allowed=new Set([...(command==='discover'?['timeout-ms']:common),...commandOptions[command],'help']);
   const options=Object.fromEntries([...allowed].map(name=>[name,{type:booleans.has(name)?'boolean':'string'}]));
   let parsed;
@@ -133,9 +139,9 @@ export async function boundedText(stream,{maxBytes=20000,timeoutMs=45000} = {}) 
   });
 }
 async function inputText(values,names,context,maxBytes) {
-  const [literal,file,stdin]=names;
+  const [literal,file,stdin]=names.length===2?[undefined,...names]:names;
   oneOf(values,names);
-  if(values[literal]!==undefined)return values[literal];
+  if(literal&&values[literal]!==undefined)return values[literal];
   if(values[stdin]) {
     if(context.stdin.isTTY)usage('Pipe input through stdin; interactive input is not echoed or prompted by this client.');
     return boundedText(context.stdin,{maxBytes,timeoutMs:context.timeoutMs});
@@ -143,6 +149,18 @@ async function inputText(values,names,context,maxBytes) {
   const stream=createReadStream(values[file]);
   try { return await boundedText(stream,{maxBytes,timeoutMs:context.timeoutMs}); }
   finally { stream.destroy(); }
+}
+// 知識請求只允許一個完整 JSON，限制在 32 KiB 內避免把大量內容送入閘道。
+const KNOWLEDGE_MAX_BYTES=32*1024;
+async function knowledgeInput(values,context) {
+  const text=await inputText(values,['request-file','request-stdin'],context,KNOWLEDGE_MAX_BYTES);
+  let input;
+  try { input=JSON.parse(text); } catch { usage('Knowledge request must be valid UTF-8 JSON. No request was sent.'); }
+  // 只回報受控的欄位錯誤，不把 JSON 內容或 schema 細節寫入診斷。
+  const {queryInput,commitInput}=await import('../server/knowledge-input.mjs');
+  const schema=input?.action==='commit'?commitInput:queryInput,parsed=schema.safeParse(input);
+  if(!parsed.success)usage('Knowledge request fields are invalid. No request was sent.');
+  return parsed.data;
 }
 async function flexPayload(input) {
   // Loaded only here: the Flex schema pulls in zod, about half of the CLI's startup.
@@ -188,8 +206,13 @@ async function execute(argv,context) {
     const url=endpoint(values.url || context.env.LINE_BRIDGE_URL || 'http://127.0.0.1:3211');
     return context.store.set(profileName(values.profile),url,await stdinCredentials(values,context));
   }
-  if(values['credential-stdin'] && (values.stdin || values['query-stdin']))usage('Credentials and message/query text cannot both consume stdin. Use an enrolled profile or transient environment credentials.');
+  if(values['credential-stdin'] && (values.stdin || values['query-stdin'] || values['request-stdin']))usage('Credentials and message/query/knowledge input cannot both consume stdin. Use an enrolled profile or transient environment credentials.');
   if(values['credential-stdin'] && values.profile!==undefined)usage('Choose an enrolled profile or transient credential stdin, not both.');
+  // 先驗證知識請求，再讀取受保護憑證；request-stdin 不得與憑證共用同一條 stdin。
+  if(command==='knowledge') {
+    const body=await knowledgeInput(values,context),selected=await credentials(values,context);
+    return gatewayRequest({url:selected.url,credentials:selected,path:body.action==='commit'?'/api/v1/knowledge/commit':'/api/v1/knowledge/query',method:'POST',body,timeoutMs:context.timeoutMs,fetchImpl:context.fetchImpl});
+  }
   const account=values.account===undefined?undefined:identifier(values.account,'account'),chat=values.chat===undefined?undefined:identifier(values.chat,'chat');
   if(['chats','read','refresh','events','send','send-flex','receipt','media'].includes(command) && !account)usage('Supply --account with an explicit account ID.');
   if(['read','refresh','send','send-flex','receipt','media'].includes(command) && !chat)usage('Supply --chat with an explicit chat ID.');

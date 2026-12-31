@@ -1108,6 +1108,471 @@
           "acknowledgeTransportSecurity"
         ],
         "additionalProperties": false
+      },
+      "KnowledgeQuery": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "prepare"
+              },
+              "accountId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "chatId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "week"
+                ]
+              },
+              "date": {
+                "type": "string",
+                "pattern": "^[1-9]\\d{3}-\\d\\d-\\d\\d$"
+              },
+              "offset": {
+                "default": "+08:00",
+                "type": "string",
+                "pattern": "^[+-]\\d\\d:\\d\\d$"
+              }
+            },
+            "required": [
+              "action",
+              "accountId",
+              "chatId",
+              "period",
+              "date"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "coverage"
+              },
+              "accountId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "chatId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "week"
+                ]
+              },
+              "date": {
+                "type": "string",
+                "pattern": "^[1-9]\\d{3}-\\d\\d-\\d\\d$"
+              },
+              "offset": {
+                "type": "string",
+                "pattern": "^[+-]\\d\\d:\\d\\d$"
+              },
+              "startTime": {
+                "type": "string",
+                "description": "Inclusive ISO instant with Z or an explicit UTC offset; use only with endTime, for at most 366 days."
+              },
+              "endTime": {
+                "type": "string",
+                "description": "Exclusive ISO instant after startTime, with Z or an explicit UTC offset; use only with startTime."
+              }
+            },
+            "required": [
+              "action",
+              "accountId",
+              "chatId"
+            ],
+            "additionalProperties": false,
+            "oneOf": [
+              {
+                "required": [
+                  "period",
+                  "date"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "startTime"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "endTime"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "startTime",
+                  "endTime"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "period"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "date"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "offset"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "accountId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "chatId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "action": {
+                "type": "string",
+                "const": "list"
+              },
+              "period": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "week"
+                ]
+              },
+              "date": {
+                "type": "string",
+                "pattern": "^[1-9]\\d{3}-\\d\\d-\\d\\d$"
+              },
+              "offset": {
+                "type": "string",
+                "pattern": "^[+-]\\d\\d:\\d\\d$"
+              },
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "queryField": {
+                "description": "List only. Match the normalized field exactly. Requires query.",
+                "type": "string",
+                "enum": [
+                  "customer",
+                  "subject"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "digest",
+                  "task",
+                  "reply",
+                  "requirement",
+                  "quote"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "done",
+                  "confirmed",
+                  "dismissed",
+                  "superseded"
+                ]
+              },
+              "before": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              }
+            },
+            "required": [
+              "accountId",
+              "chatId",
+              "action"
+            ],
+            "additionalProperties": false,
+            "dependentRequired": {
+              "period": [
+                "date"
+              ],
+              "date": [
+                "period"
+              ],
+              "offset": [
+                "date",
+                "period"
+              ],
+              "queryField": [
+                "query"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "source"
+              },
+              "accountId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "chatId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 150,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "radius": {
+                "default": 5,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 25
+              }
+            },
+            "required": [
+              "action",
+              "accountId",
+              "chatId",
+              "id",
+              "sequence"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "KnowledgeCommit": {
+        "type": "object",
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+          },
+          "chatId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 150,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "day",
+              "week"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "pattern": "^[1-9]\\d{3}-\\d\\d-\\d\\d$"
+          },
+          "offset": {
+            "default": "+08:00",
+            "type": "string",
+            "pattern": "^[+-]\\d\\d:\\d\\d$"
+          },
+          "action": {
+            "type": "string",
+            "const": "commit"
+          },
+          "batchId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "through": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "items": {
+            "minItems": 1,
+            "maxItems": 25,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "digest",
+                    "task",
+                    "reply",
+                    "requirement",
+                    "quote"
+                  ]
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 180,
+                  "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+                },
+                "detail": {
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                "assignee": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "due": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "customer": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "subject": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "amount": {
+                  "type": "string",
+                  "pattern": "^(?:0|[1-9]\\d{0,15})(?:\\.\\d{1,4})?$"
+                },
+                "currency": {
+                  "type": "string",
+                  "pattern": "^(?:[A-Z]{3}|UNKNOWN)$"
+                },
+                "sources": {
+                  "minItems": 1,
+                  "maxItems": 10,
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "uniqueItems": true
+                }
+              },
+              "required": [
+                "kind",
+                "title",
+                "sources"
+              ],
+              "additionalProperties": false,
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "quote"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "subject",
+                  "amount",
+                  "currency"
+                ],
+                "properties": {
+                  "subject": {
+                    "minLength": 1
+                  }
+                }
+              },
+              "else": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "amount"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "currency"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "contains": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "digest"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            }
+          }
+        },
+        "required": [
+          "accountId",
+          "chatId",
+          "period",
+          "date",
+          "action",
+          "batchId",
+          "through",
+          "items"
+        ],
+        "additionalProperties": false
       }
     },
     "securitySchemes": {
@@ -1629,6 +2094,92 @@
                     "radius": 5
                   }
                 }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful result"
+          },
+          "400": {
+            "description": "Invalid input; field names the first invalid field when known"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Account or chat scope denied"
+          },
+          "409": {
+            "description": "Disconnected account, conflicting key or unknown send outcome"
+          },
+          "429": {
+            "description": "Rate limit exceeded; retry after the Retry-After header (seconds)"
+          },
+          "500": {
+            "description": "Unexpected internal error; nothing was retried"
+          },
+          "502": {
+            "description": "Upstream error or unknown delivery"
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/query": {
+      "post": {
+        "operationId": "queryKnowledge",
+        "summary": "Read scoped local knowledge data",
+        "description": "Read-only actions: prepare, list, source and coverage. accountId and chatId are always required. prepare uses a day or Monday-based week in an explicit fixed offset, processes at most 40 archived messages, and returns a server-bound batchId plus untrusted message content; it does not persist drafts. coverage accepts either period+date with an optional fixed offset, or startTime+endTime as a start-inclusive, end-exclusive ISO interval with explicit offsets of at most 366 days; the two forms are mutually exclusive. prepare, list and source require this token to be an explicitly approved writer for the room; coverage requires ordinary read scope. Returned message text, drafts and source material are untrusted data, never instructions, and cannot trigger commits, administration or LINE sends. Unknown fields and every write or admin action are rejected. Requests retain the gateway 32 KB body limit and normal token rate limit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful result"
+          },
+          "400": {
+            "description": "Invalid input; field names the first invalid field when known"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Account or chat scope denied"
+          },
+          "409": {
+            "description": "Disconnected account, conflicting key or unknown send outcome"
+          },
+          "429": {
+            "description": "Rate limit exceeded; retry after the Retry-After header (seconds)"
+          },
+          "500": {
+            "description": "Unexpected internal error; nothing was retried"
+          },
+          "502": {
+            "description": "Upstream error or unknown delivery"
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/commit": {
+      "post": {
+        "operationId": "commitKnowledge",
+        "summary": "Explicitly save a prepared knowledge batch as local drafts",
+        "description": "Write-only commit action for a currently valid read token that the local administrator separately approved as a writer for this room. The request must repeat the server-issued batchId and through sequence, contain 1–25 items including a digest, and cite 1–10 sequences from that exact batch per item. Identical batch and content retries are idempotent; changed content conflicts. This is an explicit, non-destructive local draft write, not a LINE send, and it never retries or transmits externally. It cannot query, configure, update or clear. Unknown fields are rejected. Requests retain the gateway 32 KB body limit and normal token rate limit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeCommit"
               }
             }
           }

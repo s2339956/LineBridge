@@ -110,6 +110,7 @@ function block(name,entry) {
 const NOTES = [
   'Persistent MCP access applies to future Codex sessions in the selected scope. It reuses the selected protected profile; gateway account/chat grants remain authoritative and may change later.',
   'Read access is the default. read-send only exposes send tools; each message still needs explicit user approval, an idempotency key and any required transport-security acknowledgment.',
+  'read-knowledge exposes only local knowledge draft and progress tools in addition to read tools. It has no LINE send permission; after saving a draft, re-read the returned progress before continuing.',
   'Restart the Codex MCP connection after a change. Project configuration loads only in trusted projects; this command does not change trust. Other layers or organization policy may override or disable it.',
   'Custom file protection or unavailable native metadata checks block automatic changes. On an unconfirmed Windows replacement, inspect the protected temporary locally; never retry automatically.',
   'This config is for a Codex host on this Windows/Mac computer. It does not register a cloud Dot/ChatGPT connector, start LineBridge, enroll credentials or grant remote access.'
@@ -190,7 +191,7 @@ export const CODEX_HELP = `LineBridge ${VERSION} Codex integration (Windows/macO
 
 Choose --scope user instead for shared host config (optional --codex-home DIR;
 otherwise CODEX_HOME or ~/.codex). Project scope requires an existing directory.
-Options: --name linebridge, --tools read|read-send (default read),
+Options: --name linebridge, --tools read|read-send|read-knowledge (default read),
          --client-config DIR (existing protected profiles), --replace.
 Preview never reads credentials or contacts a gateway. Install/removal require
 its exact consent digest and options; a stale preview cannot authorize a change.
@@ -200,6 +201,8 @@ secrets. Uninstall preserves protected profiles, grants and all other settings.
 Unsupported custom ACL/metadata protection requires manual Codex configuration.
 Verify checks this config layer only; --connect explicitly opens the existing
 protected profile and calls initialize, tools/list and line_get_version only.
+read-knowledge saves only local drafts and progress; re-read progress after a
+write. It never grants LINE send permission.
 See CODEX.md for trust, credential, packaging and local/cloud limitations.
 `;
 function parse(argv) {

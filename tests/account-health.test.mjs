@@ -51,6 +51,8 @@ test('only explicit Talk authentication failures invalidate a session and stop r
   await hub.healthcheck();assert.equal(r.status,'error');assert.equal(r.error,'login_required');assert.equal(driver.stops,1);assert.equal(driver.ready,false);
   assert.equal(r.accountHealth.status,'auth_invalid');assert.equal(r.accountHealth.lastFailure.kind,'auth');assert.equal(r.accountHealth.lastFailure.retryInMs,null);
   assert.equal(store.account(a.id).connected,0);assert.equal(store.setting(`monitor:${a.id}`),true);
+  // 已明確失去工作階段，不等到過期門檻才將三個接收管道標為中斷。
+  assert.equal(store.db.prepare("SELECT COUNT(*) n FROM coverage_history WHERE account_id=? AND state='offline' AND end_time IS NULL").get(a.id).n,3);
   assert.equal(hub.view(store.account(a.id)).monitor.health,'disconnected');assert.equal(r.lastChecked,success);
   t.mock.timers.tick(600000);await hub.healthcheck();assert.equal(driver.checks,1);assert.equal(driver.stops,1);
   for(const code of ['AUTHENTICATION_FAILED','NOT_AUTHORIZED_SESSION','NOT_AUTHENTICATED',1,8,14,17])assert.equal(accountDiagnostic(protocol(code)).kind,'auth');

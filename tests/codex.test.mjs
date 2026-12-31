@@ -143,3 +143,19 @@ test('strict CLI input rejects implicit scope, duplicate flags, credentials, inv
   assert.deepEqual(await readdir(f.project),[]);
   const help=await f.cli(['--help']);assert.equal(help.code,0);assert.match(help.stderr,/preview/);
 });
+
+test('知識模式需獨立同意，預覽與安裝只加入讀取、草稿及進度，不加入傳送工具',async t=>{
+  const f=await fixture(t),args=[...f.scope,...f.settings],mode=['--tools','read-knowledge'];
+  const original=await f.cli(['preview',...args]);
+  const stale=await f.cli(['install',...args,...mode,'--consent',original.json.consent]);
+  assert.equal(stale.json.error,'codex_consent_stale');assert.deepEqual(await readdir(f.project),[]);
+  const expected=[...READ_TOOLS,'line_knowledge','line_save_knowledge'];
+  const review=await f.cli(['preview',...args,...mode]);
+  assert.deepEqual(review.json.configuration.enabled_tools,expected);
+  await f.install(mode);
+  const config=parseToml(await readFile(f.file,'utf8'));
+  assert.deepEqual(config.mcp_servers.linebridge.enabled_tools,expected);
+  assert.ok(!expected.some(name=>SEND_TOOLS.includes(name)));
+  const verified=await f.cli(['verify',...f.scope]);
+  assert.equal(verified.code,0);assert.equal(verified.json.tools,'read-knowledge');
+});

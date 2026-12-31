@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {tryLease,maintenance,INCOMPLETE_RESTORE as INCOMPLETE} from './maintenance.mjs';
 import {Vault} from './vault.mjs';
+import {verifyKnowledge} from './knowledge-store.mjs';
 import {privateDirectory,privateTemporary} from './backup-permissions.mjs';
 
 const FORMAT='linebridge-backup',FORMAT_VERSION=1,MANIFEST='manifest.json';
@@ -121,8 +122,9 @@ async function inspectData(data){
         vault.unseal(cipher,SETTING_CONTEXTS.get(row.key));encryptedSettings++;
       }
     }catch{fail('vault_mismatch','Encrypted records do not match the vault key.');}
-    return {messages,secrets,encryptedSettings,ciphertext:messages+secrets+encryptedSettings?'present':'none'};
-  }catch(error){if(['sqlite_invalid','foreign_key_mismatch','fts_mismatch','vault_mismatch'].includes(error?.code))throw error;fail('sqlite_invalid','SQLite validation could not complete.');}
+    const knowledgeItems=verifyKnowledge(db,vault);
+    return {messages,secrets,encryptedSettings,knowledgeItems,ciphertext:messages+secrets+encryptedSettings+knowledgeItems?'present':'none'};
+  }catch(error){if(['sqlite_invalid','foreign_key_mismatch','fts_mismatch','vault_mismatch','knowledge_mismatch'].includes(error?.code))throw error;fail('sqlite_invalid','SQLite validation could not complete.');}
   finally{db.close();}
 }
 async function inspectIndependent(data){
