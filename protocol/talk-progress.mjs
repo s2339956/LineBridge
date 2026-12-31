@@ -24,6 +24,8 @@ export class TalkRound{
     const stats=this.stats;
     stats.totalMs=performance.now()-this.start;
     for(const key in stats)if(typeof stats[key]==='number')stats[key]=Math.max(0,Math.round(stats[key]));
-    this.report({phase:outcome==='failed'?'retrying':'idle',round:{...stats,outcome,durable:outcome!=='failed',advanced}});
+    const durable=outcome==='success'||outcome==='idle';
+    // 提早取消不是成功或失敗；獨立分類可避免更新健康時間或製造失敗告警。
+    this.report({phase:outcome==='failed'?'retrying':outcome==='interrupted'?'interrupted':'idle',round:{...stats,outcome,durable,advanced}});
   }
 }

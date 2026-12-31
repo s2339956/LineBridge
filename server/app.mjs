@@ -106,6 +106,8 @@ export function createApps({hub,tunnels,root,adminPort=3210,gatewayPort=3211,clo
     try{res.json(await chatAccess.applyScope(req.params.id,req.body,{signal:controller.signal}));}finally{res.off('close',cancel);}
   }));
   admin.post('/admin/accounts/:id/monitor',asyncRoute(async(req,res)=>res.json(await hub.monitor(req.params.id,req.body.enabled))));
+  admin.get('/admin/accounts/:id/monitor/talk-recovery',(req,res)=>res.json(hub.talkRecovery(req.params.id)));
+  admin.put('/admin/accounts/:id/monitor/talk-recovery',asyncRoute(async(req,res)=>res.json(await hub.setTalkRecovery(req.params.id,jsonBody(req)))));
   // 對帳與補存僅接受本機管理員明確操作，不放入 AI 閘道、MCP 或背景輪詢。
   admin.post('/admin/accounts/:id/chats/:chatId/talk-reconcile',asyncRoute(async(req,res)=>{
     res.json(await hub.talkReconcile(adminActor,req.params.id,req.params.chatId,jsonBody(req)));

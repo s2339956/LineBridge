@@ -4,13 +4,15 @@ import {z} from 'zod';
 const ms=z.number().int().nonnegative().safe();
 export const probeResult=z.object({outcome:z.enum(['ahead','unchanged','behind','timeout','unavailable']),durationMs:ms});
 const round=z.object({
+  autoProbe:probeResult.extend({trigger:z.enum(['timer','send']),count:ms.positive()}).optional(),
+  recoveryReason:z.enum(['normal','retry','http_410_ahead','progress_ahead','send_ahead']).optional(),retryWaitMs:ms.max(300000).optional(),
   probe:probeResult.optional(),gap:z.boolean().optional(),fullSync:z.boolean().optional(),timeout:z.boolean().optional(),
-  outcome:z.enum(['success','idle','failed']),totalMs:ms,durable:z.boolean(),advanced:z.boolean(),empty:z.boolean().optional(),
+  outcome:z.enum(['success','idle','failed','interrupted']),totalMs:ms,durable:z.boolean(),advanced:z.boolean(),empty:z.boolean().optional(),
   revisionCheck:z.enum(['ahead','unchanged','behind','unavailable']).optional(),
   ...Object.fromEntries(['initializeMs','baselineMs','upstreamMs','decryptMs','captureMs','checkpointMs','idleConfirmMs','oldestLagMs'].map(key=>[key,ms.optional()]))
 });
 const progress=z.object({
-  phase:z.enum(['initialize','baseline','waiting_upstream','received','decrypt','capture','checkpoint','idle_confirm','idle','retrying']),
+  phase:z.enum(['initialize','baseline','waiting_upstream','received','decrypt','capture','checkpoint','idle_confirm','idle','retrying','interrupted']),
   elapsedMs:ms.optional(),round:round.optional()
 });
 
@@ -22,7 +24,10 @@ export function recordTalkProgress(runtime,value){
   }
   const parsed=progress.safeParse(value);if(!parsed.success)return;
   const {phase,elapsedMs=0,round}=parsed.data;
-  if(phase==='initialize'||phase==='waiting_upstream')runtime.talkPoll=null;
+  // 中斷只保留當輪診斷；不能沿用舊回應佐證落盤或解除連續失敗。
+  const interrupted=phase==='interrupted';
+  if(interrupted!==(round?.outcome==='interrupted')||interrupted&&(round.durable||round.advanced))return;
+  if(phase==='initialize'||phase==='waiting_upstream'||interrupted)runtime.talkPoll=null;
   const poll=runtime.talkPoll;
   if(poll){
     if(phase==='received')poll.received=true;
@@ -34,7 +39,7 @@ export function recordTalkProgress(runtime,value){
   delete d.probe;
   d.phase=phase;d.since=performance.now()-elapsedMs;
   if(round){
-    d.consecutiveFailures=round.outcome==='failed'?(d.consecutiveFailures??0)+1:0;
+    if(!interrupted)d.consecutiveFailures=round.outcome==='failed'?(d.consecutiveFailures??0)+1:0;
     d.recent.unshift(round);d.recent.length=Math.min(8,d.recent.length);return round;
   }
 }

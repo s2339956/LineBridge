@@ -4,6 +4,7 @@ import {MONITOR_STALE_AFTER_MS,TALK_POLL_TIMEOUT_MS,DEFAULT_REFRESH_INTERVAL_SEC
 import {rpcDiagnostic} from '../server/rpc-transport.mjs';
 import {accountDiagnostic} from '../server/account-health.mjs';
 import {TalkRound} from './talk-progress.mjs';
+import {TalkRecovery} from './talk-recovery.mjs';
 import {SquareSync} from './square-sync.mjs';
 export {SQUARE_BASELINE_PAGE_DELAY_MS,SQUARE_BASELINE_MAX_PAGES,SQUARE_BASELINE_BURST_MS} from './square-sync.mjs';
 
@@ -51,7 +52,13 @@ export function transientDecryptError(error){
 // Bounded polling avoids the library's unhandled push-loop failures. There are
 // no read receipts or send calls in this listener. Cursors advance after durable ACK.
 export class LiveMonitor {
-  constructor(driver,event,capture,{refreshIntervalMs=DEFAULT_REFRESH_INTERVAL_SECONDS*1000,talkRearmMs=TALK_REARM_MS,diagnostics=false,onTalkProgress=()=>{},onTalkSamples,random=Math.random,pollJitter=Math.random}={}){this.driver=driver;this.event=event;this.onTalkSamples=onTalkSamples;this.reportTalk=value=>{if(this.active)onTalkProgress(value);};this.capture=capture;this.diagnostics=diagnostics;this.random=random;this.pollJitter=pollJitter;this.talkRearmMs=talkRearmMs;this.active=true;this.abort=new AbortController();this.intervalChanged=new AbortController();this.refreshIntervalMs=refreshIntervalMs;this.allowed=new Map();this.rooms=new Map();this.pollStates=new Map();this.square=new SquareSync(this);this.talkTask=this.talkLoop();}
+  constructor(driver,event,capture,{refreshIntervalMs=DEFAULT_REFRESH_INTERVAL_SECONDS*1000,talkRearmMs=TALK_REARM_MS,diagnostics=false,onTalkProgress=()=>{},onTalkSamples,random=Math.random,pollJitter=Math.random,recoveryMode='off'}={}){this.driver=driver;this.event=event;this.onTalkSamples=onTalkSamples;this.reportTalk=value=>{if(this.active)onTalkProgress(value);};this.capture=capture;this.diagnostics=diagnostics;this.random=random;this.pollJitter=pollJitter;this.talkRearmMs=talkRearmMs;this.active=true;this.abort=new AbortController();this.intervalChanged=new AbortController();this.refreshIntervalMs=refreshIntervalMs;this.allowed=new Map();this.rooms=new Map();this.pollStates=new Map();this.sampleScope=Symbol();this.recoveryScope=Symbol();this.recovery=new TalkRecovery(this,recoveryMode);this.square=new SquareSync(this);this.talkTask=this.talkLoop();}
+  setRecoveryMode(mode){
+    const changed=this.recovery.mode!==mode,result=this.recovery.setMode(mode);
+    if(changed&&mode==='off'){this.previousTalkPoll=null;this.recoveryScope=Symbol();}
+    return result;
+  }
+  hintTalkSend(chatId,messageId){return this.recovery.hint(chatId,messageId);}
   setRefreshInterval(ms){this.refreshIntervalMs=ms;this.intervalChanged.abort();this.intervalChanged=new AbortController();}
   async waitForNextPoll(signal,{jitter=false}={}){
     const since=Date.now(),factor=jitter?0.8+0.4*this.pollJitter():1;
@@ -63,17 +70,38 @@ export class LiveMonitor {
     }
   }
   update(chats){
-    // 自動探索會重送相同清單。只在指定範圍異動時作廢樣本，取消後重新指定也算異動。
-    if(this.onTalkSamples&&(chats.length!==this.allowed.size||chats.some(c=>this.allowed.get(c.id)?.kind!==c.kind)))this.sampleScope=Symbol();
-    this.allowed=new Map(chats.map(c=>[c.id,c]));
-    if(this.waitingTalk?.probe&&!this.hasTalk())this.waitingTalk.probe.abort();
+    const next=new Map(chats.map(c=>[c.id,c]));
+    // 自動探索會重送相同清單；只有真正換房才作廢跨輪證據與在途探查。
+    const changed=next.size!==this.allowed.size||[...next].some(([id,chat])=>this.allowed.get(id)?.kind!==chat.kind);
+    if(changed){this.sampleScope=Symbol();this.recoveryScope=Symbol();this.previousTalkPoll=null;this.waitingTalk?.probe?.abort();this.recovery.reset();}
+    this.allowed=next;
     this.square.update(chats);
   }
-  stop(){this.active=false;this.waitingTalk?.probe?.abort();this.pendingNames?.clear();this.abort.abort();for(const room of this.rooms.values())room.stop();}
+  stop(){this.active=false;this.previousTalkPoll=null;this.recoveryScope=Symbol();this.waitingTalk?.probe?.abort();this.recovery.reset();this.pendingNames?.clear();this.abort.abort();for(const room of this.rooms.values())room.stop();}
   async done(){await Promise.all([this.talkTask,this.square.task]);}
   retryDelay(attempt,error){return monitorRetryMs(attempt,rpcDiagnostic(error).retryAfterMs,this.random);}
   diagnostic(...args){return pollDiagnostic(...args);}
   request(signal,operation){signal.throwIfAborted();return this.driver.monitorRequest?this.driver.monitorRequest(signal,operation):operation();}
+  rememberTalkPoll(poll,outcome,retryWaitMs=0){
+    if(!poll||poll.scope!==this.recoveryScope||poll.round.stats.fullSync){if(poll?.round.stats.fullSync)this.previousTalkPoll=null;return null;}
+    const revisionAdvancedAt=Number.isSafeInteger(poll.revisionAdvancedAt)&&poll.revisionAdvancedAt>=poll.pollStartedAt?poll.revisionAdvancedAt:null;
+    return this.previousTalkPoll={scope:poll.scope,previousPollStartedAt:poll.pollStartedAt,previousPollEndedAt:poll.pollEndedAt,
+      previousPollOutcome:outcome,revisionAdvancedAt,retryWaitMs,recoveryReason:poll.recoveryReason??(outcome==='failed'?'retry':'normal')};
+  }
+  crossPollRecovery(poll,message){
+    const previous=poll?.previousPoll,messageAt=Date.parse(message?.timestamp);
+    if(!previous||previous.scope!==this.recoveryScope||poll.scope!==this.recoveryScope||!(messageAt<poll.pollStartedAt)||
+      !Number.isSafeInteger(previous.previousPollStartedAt)||!Number.isSafeInteger(previous.previousPollEndedAt)||
+      previous.previousPollStartedAt>previous.previousPollEndedAt||previous.previousPollEndedAt>poll.pollStartedAt)return undefined;
+    return {previousPollStartedAt:previous.previousPollStartedAt,previousPollEndedAt:previous.previousPollEndedAt,
+      previousPollOutcome:previous.previousPollOutcome,
+      revisionAdvancedAt:previous.revisionAdvancedAt!==null&&previous.revisionAdvancedAt<=poll.pollStartedAt?previous.revisionAdvancedAt:null,
+      retryWaitMs:previous.retryWaitMs,recoveryReason:previous.recoveryReason};
+  }
+  async waitTalkRetry(ms,signal,previous){
+    const start=performance.now();await pause(ms,signal);
+    if(previous)previous.retryWaitMs=Math.min(300000,Math.max(0,Math.round(performance.now()-start)));
+  }
   status(channel,status,error,success=false,details={}){
     if(!this.active)return;
     const now=new Date().toISOString(),previous=this.pollStates.get(channel);
@@ -122,7 +150,7 @@ export class LiveMonitor {
   async probeTalk(lastAttemptAt){
     const poll=this.waitingTalk,state=this.pollStates.get('talk'),now=Date.now();
     // 僅在本輪仍等待上游時觀測一次。不能替代 410 的重新確認，也不能取消原請求。
-    if(!this.active||!poll||poll.probe||state?.status!=='polling'||state.error||!state.ready||
+    if(!this.active||!poll||poll.probe||poll.autoProbe||this.recovery.probing||this.talkProbeInFlight||performance.now()<this.recovery.blockedUntil||state?.status!=='polling'||state.error||!state.ready||
       state.lastAttemptAt!==lastAttemptAt||!this.hasTalk()||
       !(now-Date.parse(state.lastSuccessAt)>this.refreshIntervalMs+MONITOR_STALE_AFTER_MS))return null;
     const start=performance.now(),budget=Math.min(5000,Date.parse(state.pollDeadlineAt)-now,TALK_POLL_TIMEOUT_MS-(start-poll.startedAt));
@@ -133,7 +161,10 @@ export class LiveMonitor {
     try{
       // 換發憑證可能比探查久。即使底層還在等共用工作，這裡仍依自身期限結束。
       const cancelled=new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
-      const latest=BigInt(await Promise.race([this.latestRevision(signal),cancelled]));
+      const lookup=this.latestRevision(signal);
+      const settled=lookup.catch(error=>this.recovery.limitProgress(error)).finally(()=>{if(this.talkProbeInFlight===settled)this.talkProbeInFlight=null;});
+      this.talkProbeInFlight=settled;
+      const latest=BigInt(await Promise.race([lookup,cancelled]));
       outcome=latest===poll.revision?'unchanged':latest>poll.revision?'ahead':'behind';
     }catch{outcome=signal.reason?.name==='TimeoutError'?'timeout':'unavailable';}
     finally{clearTimeout(timer);}
@@ -149,7 +180,7 @@ export class LiveMonitor {
     while(this.active){
       if(!this.hasTalk()){await pause(1000,signal);continue;}
       const round=new TalkRound(this.reportTalk);
-      let stage='initialize',startedAt=round.start,timeoutMs=this.driver.client.config?.timeout??30000;
+      let stage='initialize',startedAt=round.start,timeoutMs=this.driver.client.config?.timeout??30000,poll;
       try{
         // 初始起點也要等父程序持久化。寫入失敗只重試原值，不重查最新進度而跳過中間事件。
         if(!cursor){
@@ -169,11 +200,12 @@ export class LiveMonitor {
         stage='poll';startedAt=performance.now();timeoutMs=TALK_POLL_TIMEOUT_MS;
         round.phase('waiting_upstream');
         this.status('talk','polling',undefined,false,{pollTimeoutMs:timeoutMs});
-        this.waitingTalk={revision:BigInt(cursor.revision),round,startedAt};
-        const pollStartedAt=Date.now(),sampleScope=this.sampleScope;
+        poll={revision:BigInt(cursor.revision),round,startedAt,pollStartedAt:Date.now(),controller:new AbortController(),scope:this.recoveryScope,previousPoll:this.previousTalkPoll};
+        this.waitingTalk=poll;this.recovery.start(poll);
+        const pollStartedAt=poll.pollStartedAt,sampleScope=this.sampleScope,pollSignal=AbortSignal.any([signal,poll.controller.signal]);
         let response,receivedAt;
-        try{response=await this.request(signal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));receivedAt=Date.now();}
-        finally{this.waitingTalk.probe?.abort();this.waitingTalk=null;}
+        try{response=await this.request(pollSignal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));receivedAt=Date.now();}
+        finally{poll.pollEndedAt=Date.now();this.recovery.finish(poll);poll.probe?.abort();if(this.waitingTalk===poll)this.waitingTalk=null;}
         round.phase('received');
         if(!response||!response.fullSyncResponse&&!response.operationResponse||response.operationResponse?.operations!=null&&!Array.isArray(response.operationResponse.operations))throw Object.assign(new Error('Invalid Talk sync response'),{name:'RequestError'});
         if(!this.active)break;
@@ -206,13 +238,15 @@ export class LiveMonitor {
             if(this.driver.cachedTalk)try{message=this.driver.cachedTalk(message);}catch{/* 快取損壞不能阻斷收訊。 */}
             stage='capture';round.phase('capture');
             const captureStart=performance.now();
-            const receipt=await this.capture(chatId,message,{pollStartedAt,receivedAt,decryptStartedAt,decryptMs});
+            const recovery=this.crossPollRecovery(poll,message);
+            const receipt=await this.capture(chatId,message,{pollStartedAt,receivedAt,decryptStartedAt,decryptMs,...(recovery?{recovery}:{})});
+            this.recovery.captured(chatId,message.id);
             const captureMs=Math.round(performance.now()-captureStart);
             round.captured(message.timestamp);
             if(receipt&&samples&&samples.size<100&&this.allowed.get(chatId)?.kind!=='openchat')try{
               const {sequence,storeMs,storedAt}=receipt;
               if(Number.isSafeInteger(sequence)&&sequence>0&&!samples.has(sequence)&&Number.isSafeInteger(storeMs)&&storeMs>=0&&Number.isSafeInteger(storedAt)&&storedAt>0){
-                samples.set(sequence,{sequence,pollStartedAt,receivedAt,decryptStartedAt,decryptMs,ipcMs:Math.max(0,captureMs-storeMs),storeMs,storedAt});
+                samples.set(sequence,{sequence,pollStartedAt,receivedAt,decryptStartedAt,decryptMs,ipcMs:Math.max(0,captureMs-storeMs),storeMs,storedAt,...(recovery?{recovery}:{})});
               }
             }catch{/* 診斷收據損壞不能讓已封存的訊息重試。 */}
             if(message.senderId&&!message.senderName&&senders.size<100)senders.set(message.senderId,chatId);
@@ -231,7 +265,9 @@ export class LiveMonitor {
         const checkpointStart=performance.now();
         await this.driver.storage.set('monitor.talk',next);cursor=next;
         const ackedAt=Date.now(),checkpointMs=Math.max(0,Math.round(performance.now()-checkpointStart));
+        poll.recoveryReason??='normal';if(this.recovery.mode!=='off')round.stats.recoveryReason=poll.recoveryReason;
         round.finish('success',advanced);
+        this.rememberTalkPoll(poll,'success');
         this.status('talk','running',undefined,true);retries=0;
         if(this.active&&this.sampleScope===sampleScope&&samples?.size)try{
           const rows=Array.from(samples.values(),row=>({...row,checkpointMs,ackedAt}));
@@ -242,32 +278,52 @@ export class LiveMonitor {
         await pause(Math.max(this.talkRearmMs,talkRearmDelayMs(fastEmpty)),signal);
       }catch(failure){
         if(!this.active)break;fastEmpty=0;let error=failure;
-        if(stage==='poll'&&await this.idleExpiry(error,cursor,signal,round)){
+        const transport=rpcDiagnostic(failure),interrupted=stage==='poll'&&poll?.controller.signal.aborted&&!signal.aborted&&
+          (failure===poll.controller.signal.reason||failure?.name==='AbortError')&&
+          ['progress_ahead','send_ahead'].includes(poll.recoveryReason)&&transport.httpStatus===undefined&&transport.retryAfterMs===undefined;
+        if(interrupted){
+          round.stats.recoveryReason=poll.recoveryReason;round.finish('interrupted');this.rememberTalkPoll(poll,'interrupted');continue;
+        }
+        const expiry=stage==='poll'?await this.idleExpiry(error,cursor,signal,round,poll):false;
+        if(expiry==='idle'){
           // Same outcome as an empty poll: nothing to capture, cursor durably saved.
           try{
             stage='checkpoint';round.phase('checkpoint');await this.driver.storage.set('monitor.talk',cursor);
-            round.finish('idle');
+            poll.recoveryReason='normal';if(this.recovery.mode!=='off')round.stats.recoveryReason='normal';round.finish('idle');this.rememberTalkPoll(poll,'idle');
             this.status('talk','running',undefined,true,{idleExpiry:true});retries=0;
             await pause(Math.max(this.talkRearmMs,rpcDiagnostic(failure).retryAfterMs??0),signal);continue;
           }catch(checkpointError){if(!this.active)break;error=checkpointError;}
         }
-        const retryInMs=this.retryDelay(retries++,error);
+        if(poll)poll.recoveryReason=expiry==='ahead'?'http_410_ahead':'retry';
+        const attempt=retries++,regularRetry=Math.max(this.retryDelay(attempt,error),poll?.confirmRetryAfterMs??0);
+        const retryInMs=expiry==='ahead'&&this.recovery.mode==='active'&&attempt===0?
+          Math.max(rpcDiagnostic(error).retryAfterMs??0,250+Math.round(250*this.random())):regularRetry;
         const diagnostic=pollDiagnostic(error,stage,Math.max(0,Math.floor(performance.now()-startedAt)),timeoutMs,retryInMs);
         if(diagnostic.kind==='timeout'||diagnostic.timeoutOrigin==='receiver_deadline')round.stats.timeout=true;
+        if(this.recovery.mode!=='off'){round.stats.recoveryReason=poll?.recoveryReason??'retry';round.stats.retryWaitMs=retryInMs;}
         round.finish('failed');
-        this.status('talk','retrying','monitor_poll_failed',false,{diagnostic});await pause(retryInMs,signal);
+        const previous=this.rememberTalkPoll(poll,'failed');
+        this.status('talk','retrying','monitor_poll_failed',false,{diagnostic});await this.waitTalkRetry(retryInMs,signal,previous);
       }
     }
   }
   // 只看實際回傳 410 的 RPC。共用權杖刷新耗時、上游倒退或無法確認均不能當作成功。
-  async idleExpiry(error,cursor,signal,round){
+  async idleExpiry(error,cursor,signal,round,poll){
     const meta=rpcDiagnostic(error);
     if(meta.endpointClass!=='talk_sync'||meta.httpStatus!==410||meta.responseEmpty!==true||meta.responseParse||meta.timeoutOrigin||!(meta.rpcDurationMs>=TALK_IDLE_EXPIRY_MIN_MS)||!this.active||signal.aborted)return false;
+    // 410 必須重新查證；既有自動探查尚未真正落定時不能共用或平行發請求。
+    if(poll?.autoProbe||this.recovery.probing||this.talkProbeInFlight||performance.now()<this.recovery.blockedUntil)return false;
     round.phase('idle_confirm');round.stats.empty=true;round.stats.revisionCheck='unavailable';
     try{
       const latest=BigInt(await this.latestRevision(signal)),saved=BigInt(cursor.revision);
       round.stats.revisionCheck=latest===saved?'unchanged':latest>saved?'ahead':'behind';
-      return this.active&&!signal.aborted&&latest===saved;
-    }catch{return false;}
+      if(!this.active||signal.aborted)return false;
+      if(latest===saved)return 'idle';
+      if(latest>saved){if(poll&&!Number.isSafeInteger(poll.revisionAdvancedAt))poll.revisionAdvancedAt=Date.now();return 'ahead';}
+      return false;
+    }catch(failure){
+      if(poll)poll.confirmRetryAfterMs=this.recovery.limitProgress(failure);
+      return false;
+    }
   }
 }

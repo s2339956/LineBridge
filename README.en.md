@@ -231,6 +231,14 @@ Local administrators can open **監控 → Talk 收訊品質與人工對帳**. *
 
 Consecutive failures refer to the current connection. The 30-day unknown duration counts only closed `unknown` intervals across currently designated Talk chats, counting overlaps once. Open intervals awaiting confirmation are excluded. More than 4,096 distinct intervals makes the total unavailable.
 
+**Talk 主動延遲恢復** (Talk recovery) applies to a connected account monitoring designated Talk direct or group chats. Wait for the Talk receiver to be ready before enabling checks. Recovery can still be turned off during retries. To enable or change probing, select a mode, check the consent box and click **套用模式**. Turning it off requires no consent. Stopping monitoring or reconnecting resets the mode to **關閉** (`off`), with no extra probes and the usual retries. OpenChat is unaffected.
+
+- Start with **僅觀察** (`observe`). While a poll is pending, LineBridge can check account progress around 30, 60 and 90 seconds. An authorized send accepted by LINE can also prompt a check if still missing from the archive after about 4 seconds. Polls and retries continue on their usual schedule.
+- Consider **主動恢復** (`active`) if `ahead` repeatedly coincides with high archive lag. When an automatic check shows progress, LineBridge briefly waits for the original response. If still pending, it cancels that poll, waits for it to settle and resumes from the saved cursor. A fresh confirmation of progress after a long, empty HTTP 410 can shorten the retry delay. `Retry-After` still applies.
+- Other chats and control events can advance account progress. Extra requests can trigger rate limits. Switch back to **關閉** if retries persist or HTTP 429 appears. Manual checks only observe. Recovery never sends or resends messages or backfills history. See [recovery limits](CLI.md#talk-recovery).
+
+Expand **逐筆收訊延遲** to inspect a previous poll when available. Cross-poll delay is the current poll start minus the LINE message time. Clock skew affects it. It cannot prove message loss and should not be added to archive lag. See the [timing example](SEARCH.md#inspect-reception-timing).
+
 An authorized local administrator selects one designated Talk direct or group chat with a confirmed monitoring start. OpenChat is excluded. Reading from LINE or starting a reception test requires a connected account with monitoring enabled.
 
 - **歷史訊息比對** (history check). Consent to reading messages from before monitoring began, then click **比對歷史訊息**. This read-only check compares IDs on the latest page (up to 100 messages, 15 seconds) without decrypting or saving messages. Earlier messages can match. Local and local-only counts cover the earliest through the latest valid message time on the page, inclusive. Messages with the same timestamp can span pages. Both counts are unavailable without valid times. One page cannot prove complete reception.

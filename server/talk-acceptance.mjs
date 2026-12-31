@@ -1,6 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {instantMillis} from '../public/search-time.js';
 import {fail} from './errors.mjs';
+import {validTalkRecovery} from './talk-latency.mjs';
 
 const TTL_MS=600000,TARGETS=new Set([5,30,75,95,105]);
 const sampleFields=['sequence','pollStartedAt','receivedAt','decryptStartedAt','decryptMs','ipcMs','storeMs','storedAt','checkpointMs','ackedAt'];
@@ -124,7 +125,8 @@ export function talkAcceptance(hub,id,chatId,input){
 }
 
 function validSample(row,session){
-  if(!plain(row)||Object.keys(row).sort().join(',')!==[...sampleFields].sort().join(',')||!positive(row.sequence)||row.sequence<=session.baseline||
+  const hasRecovery=plain(row)&&Object.hasOwn(row,'recovery'),keys=hasRecovery?[...sampleFields,'recovery']:sampleFields;
+  if(!plain(row)||Object.keys(row).sort().join(',')!==[...keys].sort().join(',')||!positive(row.sequence)||row.sequence<=session.baseline||
     !sampleFields.slice(1).every(key=>safe(row[key])))return false;
   return row.pollStartedAt<=row.receivedAt&&row.receivedAt<=row.decryptStartedAt&&row.decryptStartedAt<=row.storedAt&&
     row.storedAt<=row.ackedAt&&row.storedAt>=session.startedAt&&row.ackedAt>=session.startedAt&&row.ackedAt<=Date.now()+3000&&
@@ -137,6 +139,7 @@ function inspect(session,row,lookup){
   if(!archived||archived.unreadable!==0)return;
   const archiveAt=instantMillis(archived.at);
   if(archiveAt===null||archiveAt>row.storedAt)return;
+  if(Object.hasOwn(row,'recovery')&&!validTalkRecovery(row.recovery,row.pollStartedAt,archived.message_time))return;
   session.seen.add(row.sequence);
   let message;try{message=session.hub.vault.unseal(archived.cipher,`message:${archived.event_id}`);}catch{return;}
   if(!plain(message)||typeof message.senderId!=='string'||!message.senderId||message.senderId.length>150||message.senderId===session.mid||

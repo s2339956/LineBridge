@@ -11,7 +11,9 @@ import {accountCheckError} from '../server/account-health.mjs';
 console.log=()=>{};console.error=()=>{};
 const drivers=new Map(),writes=new Map(),monitors=new Map(),controlJobs=new Map(),sessions=new WeakMap();
 const jobs=new Set();let closing=false;
-const controlMethods=new Set(['connect','disconnect','monitor_start','monitor_stop','monitor_update','monitor_interval']);
+const controlMethods=new Set(['connect','disconnect','monitor_start','monitor_stop','monitor_update','monitor_interval','monitor_talk_recovery','monitor_talk_send_hint']);
+const recoveryModes=new Set(['off','observe','active']);
+const validId=value=>typeof value==='string'&&value.length>0&&value.length<=150&&value.trim()===value&&!/[\u0000-\u001f\u007f]/u.test(value);
 function control(accountId,operation){
   const job=(controlJobs.get(accountId)??Promise.resolve()).catch(()=>{}).then(operation);
   controlJobs.set(accountId,job);
@@ -73,6 +75,18 @@ async function handle(request){
       drivers.set(accountId,driver);result=driver.login(params.email?{email:params.email.email,password:params.email.password}:!!params.qr);
     }else{
       const driver=drivers.get(accountId);if(!driver)throw new HubError(409,'account_disconnected','Account is not connected.');
+      const talkMonitor=chatId=>{
+        if(!validId(params.session)||!Number.isSafeInteger(params.monitorRevision)||params.monitorRevision<0)
+          throw new HubError(400,'invalid_input','Invalid recovery control.');
+        // 每次控制都重驗目前的私有 session、driver、世代與指定房，避免佇列等待期間套用到替代監聽。
+        if(sessions.get(driver)!==params.session)
+          throw new HubError(409,'talk_monitor_changed','The Talk monitor changed.');
+        const monitor=monitors.get(accountId),chat=chatId===undefined?undefined:monitor?.allowed?.get(chatId);
+        if(!monitor?.active||monitor.driver!==driver||monitor.monitorRevision!==params.monitorRevision||
+          (chatId===undefined?![...monitor.allowed.values()].some(value=>['direct','group'].includes(value?.kind)):!['direct','group'].includes(chat?.kind)))
+          throw new HubError(409,'talk_monitor_changed','The Talk monitor changed.');
+        return monitor;
+      };
       switch(method){
         // A superseded parent stub may disconnect only its own session.
         case 'disconnect':if(params.session!==undefined&&sessions.get(driver)!==params.session){result={ok:true};break;}await stopMonitor(accountId);driver.stop();drivers.delete(accountId);result={ok:true};break;
@@ -111,6 +125,14 @@ async function handle(request){
           const monitor=monitors.get(accountId);
           result=monitor&&sessions.get(driver)===params.session&&monitor.monitorRevision===params.monitorRevision?await monitor.probeTalk(params.lastAttemptAt):null;
           break;
+        }
+        case 'monitor_talk_recovery':{
+          if(!recoveryModes.has(params.mode))throw new HubError(400,'invalid_input','Invalid recovery control.');
+          const monitor=talkMonitor();result={mode:monitor.setRecoveryMode(params.mode)};break;
+        }
+        case 'monitor_talk_send_hint':{
+          if(!validId(params.chatId)||!validId(params.messageId))throw new HubError(400,'invalid_input','Invalid recovery control.');
+          talkMonitor(params.chatId).hintTalkSend(params.chatId,params.messageId);result={ok:true};break;
         }
         case 'monitor_update':monitors.get(accountId)?.update(params.chats ?? []);result={ok:true};break;
         case 'monitor_interval':monitors.get(accountId)?.setRefreshInterval(params.refreshIntervalMs);result={ok:true};break;

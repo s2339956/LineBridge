@@ -55,6 +55,9 @@ CLI events --profile P --account A --after AFTER --limit 100
 
 ## Talk long polls
 
+- Talk recovery is a local dashboard setting for the current monitoring session. It defaults to off. Both observation and active mode can add automatic progress checks. Only active mode may interrupt an outstanding sync and resume from the last confirmed cursor. Never enable a mode, repeat a send or invoke a management endpoint to diagnose a delay.
+- An account-level `ahead` result does not identify a chat or prove delivery. An interrupted poll is unconfirmed even when its replacement starts. Cross-poll delay is already part of the message-to-archive interval. See [Talk recovery](../../../CLI.md#talk-recovery).
+
 - Preserve each stream's original `health` and successful timestamp. `monitor.streams.talk.activity` can separately report `long_polling` when a stale stream is still waiting for the upstream response within its deadline. Report the wait as unconfirmed. An active request cannot establish healthy reception. Never restart, send a test, probe or trigger reconciliation just because a poll is waiting.
 - For knowledge coverage, `confirmed_idle` means an idle expiry was checked against unchanged upstream progress and persisted. `recovered` means a delayed sync completed and its checkpoint was acknowledged. Neither proves every message was delivered. Preserve earlier unknown, offline and gap evidence. Never assume a missing field on an older service means receipt was confirmed.
 - Historical ID comparison, message timing, controlled reception tests, daily or weekly reports and separately confirmed backfill are dashboard-only. Do not use regular message reads, an administrative endpoint, or a saved grant to imitate a reconciliation or bypass the dashboard.

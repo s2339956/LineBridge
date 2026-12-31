@@ -1,6 +1,6 @@
 import {KnowledgeRunner} from './knowledge-runner.mjs';
 import {knowledgeRequest} from './knowledge.mjs';
-import { randomBytes, createHash, createHmac } from 'node:crypto';
+import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import { z } from 'zod';
 import QRCode from 'qrcode';
@@ -66,6 +66,7 @@ const retentionInput=z.object({retentionDays:retentionLimit,confirmed:z.literal(
 const RETENTION_BATCH=100,RETENTION_PAUSE_MS=20,RETENTION_PREVIEW_MAX_AGE_MS=3600000;
 const localAccessInput=z.object({read:z.boolean(),send:z.boolean()}).strict();
 const maskCodesInput=z.object({enabled:z.boolean()}).strict();
+const talkRecoveryInput=z.object({mode:z.enum(['off','observe','active']),confirmed:z.literal(true),revision:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)}).strict();
 export const adminActor={id:'local-admin',admin:true};
 export const localActor=Object.freeze({id:'local-agent',local:true});
 export const digest=value=>createHash('sha256').update(value).digest('hex');
@@ -121,7 +122,7 @@ export class Hub {
     this.talkReports=new TalkReports(this,adminActor);
     this.worker=new ProtocolWorker(store,vault,(id,chat,message)=>this.capture(id,chat,message));
     this.driverFactory=driverFactory ?? ((a,s,e)=>a.kind==='demo' ? new DemoDriver() : this.worker.driver(a,e));
-    this.runtime=new Map();this.queues=new Map();this.retentionChanges=new Map();this.monitorQueues=new Map();this.rates=new Map();this.stopping=false;
+    this.runtime=new Map();this.queues=new Map();this.retentionChanges=new Map();this.monitorQueues=new Map();this.rates=new Map();this.stopping=false;this.talkRecoveryRevision=randomInt(2**46);
     // The gateway sets the live authentication mode; jitter spreads reconnect retries.
     this.authentication=()=>'token';this.jitter=()=>0.8+0.4*Math.random();
   }
@@ -238,14 +239,14 @@ export class Hub {
     if(previous?.status==='awaiting_login' || previous?.status==='connecting') fail(409,'login_in_progress','A login is already in progress.');
     if(previous?.driver?.ready && qr) fail(409,'already_connected','Disconnect this account before starting another QR login.');
     this.cancelHealth(previous);previous?.driver?.stop();
-    const r={status:qr?'awaiting_login':'connecting',qr:null,pin:null,...(previous?.reconnectFailures?{reconnectFailures:previous.reconnectFailures}:{})};this.runtime.set(id,r);
+    const r={status:qr?'awaiting_login':'connecting',qr:null,pin:null,talkRecovery:this.newTalkRecovery(),...(previous?.reconnectFailures?{reconnectFailures:previous.reconnectFailures}:{})};this.runtime.set(id,r);
     const storage=new VaultStorage(this.store,this.vault,id);
     let driver;
     try {
     driver=this.driverFactory(a,storage,{
       qr:url=>{if(this.runtime.get(id)===r) {void QRCode.toDataURL(url,{width:240,margin:2}).then(image=>{if(this.runtime.get(id)===r)r.qr=image;}).catch(()=>{if(this.runtime.get(id)===r){r.status='error';r.error='qr_render_failed';}});}},
       pin:pin=>{if(this.runtime.get(id)===r) r.pin=pin;},
-      fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r.status='error';r.error=error;if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
+      fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r.status='error';r.error=error;r.talkRecovery=this.newTalkRecovery();if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
       talkSamples:(rows,revision)=>{
         // 只接收目前這條連線已完成游標確認的樣本，不把診斷寫入納入收訊 ACK。
         if(this.runtime.get(id)!==r||this.stopping||r.status!=='connected'||revision!==r.monitorRevision)return;
@@ -312,7 +313,7 @@ export class Hub {
   }
   loginState(id) {this.record(id);const r=this.runtime.get(id);return {status:r?.status ?? 'disconnected',qr:r?.qr ?? null,pin:r?.pin ?? null,error:r?.error ?? null};}
   disconnect(id,forget=false) {
-    this.record(id);const r=this.runtime.get(id);recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r?.driver?.stop();this.runtime.set(id,{status:'disconnected'});this.store.connect(id,false);
+    this.record(id);const r=this.runtime.get(id);recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r?.driver?.stop();this.runtime.set(id,{status:'disconnected',talkRecovery:this.newTalkRecovery()});this.store.connect(id,false);
     if(forget) this.store.deleteSecrets(id);
     this.store.audit('local-admin',forget?'account.forget':'account.disconnect',id,null,'ok');
   }
@@ -327,7 +328,7 @@ export class Hub {
     const revision=previousRevision+1;this.store.setSetting(`monitorRevision:${id}`,revision);
     const r=this.runtime.get(id);
     if(r){
-      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;r.awaitingCoverage=new Set();r.talkDiagnostics=null;r.talkPoll=null;
+      cancelReceiverUpdate(r);r.monitorRevision=revision;r.talkRecovery=this.newTalkRecovery();r.awaitingTalk=false;r.awaitingCoverage=new Set();r.talkDiagnostics=null;r.talkPoll=null;
       r.monitorStreams=enabled&&account.kind==='demo'?{demo:{channel:'demo',status:'running'}}:{};
     }
     // false marks a start not yet confirmed; coverage begins when the receiver really starts, possibly at a later reconnect. Written first, so an interrupted enable cannot revive an old time.
@@ -364,6 +365,73 @@ export class Hub {
     this.record(id);
     return {...talkQuality(this.store,id),unconfirmedMs:unconfirmedDuration(this.store,id),
       consecutiveFailures:this.runtime.get(id)?.talkDiagnostics?.consecutiveFailures??0};
+  }
+  newTalkRecovery(){
+    if(this.talkRecoveryRevision>=Number.MAX_SAFE_INTEGER)fail(503,'service_restart_required','Restart the service before changing Talk recovery again.');
+    return {mode:'off',revision:++this.talkRecoveryRevision};
+  }
+  talkRecovery(id){
+    this.record(id);const r=this.runtime.get(id),state=r?.talkRecovery??(r?r.talkRecovery=this.newTalkRecovery():{mode:'off',revision:0});
+    return {mode:state.mode,revision:state.revision,...(state.uncertain?{uncertain:true}:{})};
+  }
+  talkRecoveryEligible(id,r,monitorRevision=r?.monitorRevision,mode='active'){
+    const account=this.store.account(id),stream=r?.monitorStreams?.talk;
+    // 只有已就緒的接收器能啟用自動探查；遇到重試或初始化仍可要求關閉。
+    if(mode!=='off'&&(stream?.ready!==true||!['running','polling'].includes(stream.status)))return false;
+    return !this.stopping&&account?.kind==='line'&&this.runtime.get(id)===r&&r?.status==='connected'&&r.driver?.ready&&typeof r.profile?.mid==='string'&&r.profile.mid.length>0&&
+      Number.isSafeInteger(monitorRevision)&&r.monitorRevision===monitorRevision&&this.store.setting(`monitor:${id}`,false)===true&&
+      this.store.setting(`monitorRevision:${id}`,0)===monitorRevision&&!!this.store.db.prepare("SELECT 1 FROM chats WHERE account_id=? AND enabled=1 AND kind IN ('direct','group') LIMIT 1").get(id);
+  }
+  async setTalkRecovery(id,input){
+    const {mode,revision}=talkRecoveryInput.parse(input);this.record(id);
+    const r=this.runtime.get(id),state=r?.talkRecovery;
+    if(!state||state.revision!==revision||state.pending)fail(409,'talk_recovery_changed','The Talk recovery setting changed. Refresh before trying again.');
+    if(state.uncertain&&mode!=='off')fail(409,'talk_recovery_uncertain','The current Talk recovery mode is uncertain. Explicitly turn it off before enabling recovery again.');
+    if(!this.talkRecoveryEligible(id,r,r.monitorRevision,mode))fail(409,'talk_recovery_unavailable','Talk recovery requires a connected LINE account monitoring a designated Talk chat.');
+    const driver=r.driver,profileMid=r.profile?.mid,monitorRevision=r.monitorRevision,pending={mode:state.mode,revision:this.newTalkRecovery().revision,pending:true};
+    r.talkRecovery=pending;
+    try{
+      const result=await driver.setTalkRecovery(monitorRevision,mode);
+      if(this.runtime.get(id)!==r||r.driver!==driver||r.profile?.mid!==profileMid||r.talkRecovery!==pending||!this.talkRecoveryEligible(id,r,monitorRevision,mode))
+        fail(409,'talk_recovery_changed','The Talk monitor changed while applying recovery. Refresh before trying again.');
+      if(result?.mode!==mode)fail(502,'protocol_mismatch','The Talk recovery worker returned an invalid response.');
+      r.talkRecovery={mode,revision:pending.revision};return this.talkRecovery(id);
+    }catch(error){
+      const sameGeneration=()=>this.runtime.get(id)===r&&r.driver===driver&&r.monitorRevision===monitorRevision&&r.profile?.mid===profileMid;
+      let reset=false;
+      if(r.talkRecovery===pending&&sameGeneration())try{
+        const result=await driver.setTalkRecovery(monitorRevision,'off');
+        reset=result?.mode==='off'&&r.talkRecovery===pending&&sameGeneration();
+      }catch{/* 無法確認補償時保留較保守模式，讓管理員以新 revision 明確復位。 */}
+      if(this.runtime.get(id)===r&&r.talkRecovery===pending){
+        const severity={off:0,observe:1,active:2},uncertain=severity[state.mode]>=severity[mode]?state.mode:mode;
+        r.talkRecovery={mode:reset?'off':uncertain,revision:pending.revision,...(!reset?{uncertain:true}:{})};
+      }
+      throw error;
+    }
+  }
+  talkSendHintContext(id,driver,chat){
+    try{
+      const r=this.runtime.get(id),state=r?.talkRecovery;
+      if(!state||state.pending||state.uncertain||state.mode==='off'||!['direct','group'].includes(chat?.kind)||!this.talkRecoveryEligible(id,r)||r.driver!==driver||typeof driver.hintTalkSend!=='function')return null;
+      return {runtime:r,driver,profileMid:r.profile?.mid,monitorRevision:r.monitorRevision,recoveryRevision:state.revision,scopeRevision:this.store.setting(`chatScopeRevision:${id}`,0),mode:state.mode};
+    }catch{return null;}
+  }
+  talkSendHintCurrent(id,chatId,context){
+    const r=this.runtime.get(id),state=r?.talkRecovery,chat=this.store.chat(id,chatId);
+    return r===context?.runtime&&r?.driver===context.driver&&r.profile?.mid===context.profileMid&&r.monitorRevision===context.monitorRevision&&
+      state?.revision===context.recoveryRevision&&!state.pending&&!state.uncertain&&state.mode===context.mode&&state.mode!=='off'&&
+      this.store.setting(`chatScopeRevision:${id}`,0)===context.scopeRevision&&chat?.enabled&&['direct','group'].includes(chat.kind)&&this.talkRecoveryEligible(id,r,context.monitorRevision);
+  }
+  queueTalkSendHint(actor,id,chatId,result,context){
+    const messageId=result?.messageId;
+    if(result?.delivery!=='accepted_by_line'||typeof messageId!=='string'||messageId.length<1||messageId.length>150||messageId.trim()!==messageId||/[\u0000-\u001f\u007f]/u.test(messageId)||!context)return;
+    // 提示不屬於送出結果；排入微任務後再次重驗，失敗或撤權都只能安靜略過。
+    void Promise.resolve().then(()=>{
+      this.authorize(actor,id,'send',chatId);
+      if(!this.talkSendHintCurrent(id,chatId,context)||this.store.db.prepare('SELECT 1 FROM messages WHERE account_id=? AND chat_id=? AND message_id=?').get(id,chatId,messageId))return;
+      return context.driver.hintTalkSend(context.monitorRevision,chatId,messageId);
+    }).catch(()=>{});
   }
   async talkReconcile(actor,id,chatId,input){
     const result=await (input?.action==='inspect'?inspectTalk(this,actor,id,chatId,input):reconcileTalk(this,actor,id,chatId,input));
@@ -699,7 +767,7 @@ export class Hub {
     if(kind==='flex'){text=validateFlex(text);assertFlexTransport(this.authorize(actor,id,'send',chatId));}
     if(typeof key!=='string'||!SEND_KEY.test(key))fail(400,'idempotency_required',KEY_MESSAGE);
     return this.serialized(id,async()=>{
-      const chat=this.authorize(actor,id,'send',chatId),driver=this.driver(id);
+      const chat=this.authorize(actor,id,'send',chatId),driver=this.driver(id),hintContext=this.talkSendHintContext(id,driver,chat);
       if(kind==='flex')assertFlexTransport(chat);
       const fingerprint=this.sendFingerprint(id,chatId,text,kind,options);
       const previous=this.store.send(actor.id,key);
@@ -729,6 +797,7 @@ export class Hub {
       // Dispatch is confirmed: a bookkeeping failure must not turn it into an unknown outcome.
       quietly(()=>this.store.finishSend(actor.id,key,'sent',result));quietly(()=>this.store.audit(actor.id,'messages.send',id,chatId,'ok'));
       if(kind==='text'&&this.store.account(id)?.kind==='demo')quietly(()=>{try{this.capture(id,chatId,{id:result.messageId,senderId:'synthetic',senderName:'Sample account',text,timestamp:result.timestamp,contentType:'NONE'});}catch{this.store.audit(actor.id,'monitor.capture',id,chatId,'failed');}});
+      quietly(()=>this.queueTalkSendHint(actor,id,chatId,result,hintContext));
       this.touch(id);return result;
     });
   }
@@ -835,7 +904,7 @@ export class Hub {
         r.accountHealth={...r.accountHealth,status:auth?'auth_invalid':'retrying',consecutiveFailures:failures,nextRetryAt:auth?null:new Date(Date.now()+retryInMs).toISOString(),lastFailure:{at:now,...diagnostic,elapsedMs:Date.now()-startedAt,retryInMs}};
         this.debug.record('account-refresh','failed',{status:r.accountHealth.status,failureKind:diagnostic.kind,durationMs:Date.now()-startedAt,retryInMs},id);
         r.error=auth?'login_required':'health_check_failed';
-        if(auth){r.status='error';this.cancelDiscovery(r);this.store.connect(id,false);recordMonitorCoverage(this.store,id,'offline','login_required');r.driver.stop();}
+        if(auth){r.status='error';r.talkRecovery=this.newTalkRecovery();this.cancelDiscovery(r);this.store.connect(id,false);recordMonitorCoverage(this.store,id,'offline','login_required');r.driver.stop();}
         else {r.healthTimer=setTimeout(()=>{r.healthTimer=null;void this.probeAccount(id,r)?.catch(()=>{});},retryInMs);r.healthTimer.unref();}
       }finally{
         clearTimeout(timer);controller.signal.removeEventListener('abort',cancelled);

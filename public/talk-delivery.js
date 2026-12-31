@@ -1,5 +1,6 @@
 import {copyText} from './ui.js';
 import {knowledgeEscape as escape} from './knowledge.js';
+import {talkOutcomeLabel,talkRecoveryLabel} from './talk-status.js';
 
 const number=n=>Number.isFinite(n)?n.toLocaleString('zh-TW',{maximumFractionDigits:1}):'—';
 const ms=n=>Number.isFinite(n)?number(n)+' ms':'未知';
@@ -11,6 +12,19 @@ const stamp=value=>{
 export function deliveryMarkup(row){
   const s=row.stages,lag=row.lagMs,offset=s?s.receivedAt-Date.parse(row.messageAt):null;
   const fields=[['LINE 訊息',stamp(row.messageAt)],['本機封存',stamp(row.archiveAt)]];
+  if(s?.recovery){
+    const {previousPollStartedAt:start,previousPollEndedAt:end,previousPollOutcome,revisionAdvancedAt:ahead,retryWaitMs,recoveryReason,crossPollDelayMs}=s.recovery;
+    const outcome=talkOutcomeLabel(previousPollOutcome),reason=talkRecoveryLabel(recoveryReason);
+    // 410 結束後才可能查到新進度，觀察時間的上限是下一輪開始。
+    if(outcome&&reason&&[start,end,s.pollStartedAt,retryWaitMs,crossPollDelayMs].every(n=>Number.isSafeInteger(n)&&n>=0)&&
+      start<=end&&end<=s.pollStartedAt&&s.pollStartedAt<=8640000000000000&&retryWaitMs<=s.pollStartedAt-end+1000&&
+      (ahead===null||Number.isSafeInteger(ahead)&&ahead>=start&&ahead<=s.pollStartedAt)&&
+      crossPollDelayMs>0&&crossPollDelayMs===s.pollStartedAt-Date.parse(row.messageAt)){
+      fields.push(['前輪開始',stamp(start)],['前輪結束',stamp(end)],['前輪結果',outcome],
+        ['首次觀察到上游進度',ahead===null?'未觀察到':stamp(ahead)],['換輪原因',reason],['實際重試等待',ms(retryWaitMs)],
+        ['跨輪時間差',ms(crossPollDelayMs)+'（訊息至本輪開始，可能包含時鐘差異，無法判定漏訊）']);
+    }
+  }
   if(s)fields.push(['輪詢開始',stamp(s.pollStartedAt)],['上游回應',stamp(s.receivedAt)],
     ['訊息至回應',offset<0?'時鐘差異':ms(offset)],['開始解密',stamp(s.decryptStartedAt)],
     ['解密耗時',ms(s.decryptMs)],['IPC 估計',ms(s.ipcMs)],['資料庫寫入',ms(s.storeMs)],

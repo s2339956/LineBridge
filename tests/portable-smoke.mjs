@@ -149,6 +149,12 @@ try{
   assert.equal((await json(['events','--account',account.id],{credentials})).events[0].message.text,text);
   assert.equal((await json(['read','--account',account.id,'--chat','demo-group','--limit','1'],{credentials})).messages[0].text,text);
   // 解壓後用沙盒驗證專用對帳路由，只比對已存在訊息，不產生額外派送。
+  // 從已解壓的執行環境核對實際供應的管理頁資源，避免漏打包新介面。
+  for(const name of ['talk-review.js','talk-review.css','talk-status.js','talk-delivery.js']){
+    const served=await fetch(`http://127.0.0.1:${adminPort}/${name}`);
+    assert.equal(served.status,200);
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()),await readFile(join(root,'public',name)),name);
+  }
   const reviewBase='/accounts/'+account.id;
   const preview=await call(reviewBase+'/chats/demo-group/talk-reconcile','POST',{action:'preview',limit:1});
   assert.equal(preview.checked,1);assert.equal(preview.matched,1);assert.equal(preview.inserted,0);

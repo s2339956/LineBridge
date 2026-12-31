@@ -140,6 +140,8 @@ export class ProtocolWorker {
       resolveMessageNames:(chat,messages)=>call('resolve_names',{chat,messages}),
       startMonitor:(chats,reset,refreshIntervalMs,monitorRevision)=>call('monitor_start',{chats,reset,refreshIntervalMs,monitorRevision}),
       probeTalk:(monitorRevision,lastAttemptAt,signal)=>worker.call('monitor_talk_probe',{accountId:id,session,monitorRevision,lastAttemptAt},7000,signal),
+      setTalkRecovery:(monitorRevision,mode)=>worker.call('monitor_talk_recovery',{accountId:id,session,monitorRevision,mode}),
+      hintTalkSend:(monitorRevision,chatId,messageId)=>worker.call('monitor_talk_send_hint',{accountId:id,session,monitorRevision,chatId,messageId}),
       setRefreshInterval:refreshIntervalMs=>call('monitor_interval',{refreshIntervalMs}),
       updateMonitor:chats=>call('monitor_update',{chats}),
       stopMonitor:()=>call('monitor_stop'),

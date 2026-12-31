@@ -37,7 +37,7 @@ export function createTalkReview({root,api,action,escape}){
     if(!account)return deactivate();
     const m=account.monitor,rooms=(m?.rooms??[]).map(r=>[r.chatId,r.coverageSince]).sort();
     // 收訊時間與輪詢狀態會持續更新，只有監控範圍或連線變更時才作廢確認。
-    const key=JSON.stringify([account.id,account.kind,account.status,m?.enabled,m?.retention,rooms]);
+    const key=JSON.stringify([account.id,account.kind,account.status,m?.enabled,m?.retention,!!m?.streams?.talk,rooms]);
     if(key===scope)return;
     deactivate();scope=key;
     const current=session={},base='/accounts/'+encodeURIComponent(account.id);
@@ -46,6 +46,19 @@ export function createTalkReview({root,api,action,escape}){
       <div class="talk-body">
         <div class="talk-row"><strong>近 30 天收訊品質（UTC 日曆日）</strong><button type="button" class="btn sm" id="talk-refresh">更新統計</button></div>
         <div id="talk-quality" role="status">正在讀取本機統計…</div>
+        <details id="talk-recovery-panel" hidden>
+          <summary>Talk 主動延遲恢復</summary>
+          <div class="talk-body">
+            <div class="talk-row"><strong role="status" id="talk-recovery-status"></strong>
+              <button type="button" class="btn sm" id="talk-recovery-refresh">重新讀取模式</button></div>
+            <p>此設定套用到這個帳號正在監聽的 Talk 聊天室，停止監聽或重新連線後自動關閉。建議先用「僅觀察」查看上游進度。</p>
+            <p>啟用後，系統會在長輪詢等待 30、60、90 秒時查詢進度。已送出但仍未封存的訊息也可能在約 4 秒後觸發探查。這會增加 LINE 查詢次數。帳號進度前進不代表指定聊天室一定有新訊息。</p>
+            <p>「主動恢復」可在確認進度前進時提早結束等待，沿用已保存的游標重新同步。不會重送、補存或標記已讀。</p>
+            <div class="talk-row"><label>恢復模式 <select id="talk-recovery-mode" disabled><option value="off">關閉</option><option value="observe">僅觀察</option><option value="active">主動恢復</option></select></label>
+              <label><input id="talk-recovery-confirm" type="checkbox" autocomplete="off" disabled>同意以所選模式查詢進度及處理長輪詢</label>
+              <button type="button" class="btn sm" id="talk-recovery-save" disabled>套用模式</button></div>
+          </div>
+        </details>
         <strong>選擇一對一或群組聊天室</strong>
         <p id="talk-hint">下方「預覽對帳」僅計算可補存範圍。歷史 ID 比對請先選房，再使用獨立選項。${account.kind==='demo'?'只使用沙盒資料。':'預覽與補存時會各向 LINE 讀取一次。'}每次只核對最近一頁，最多 100 則。結果無法證明沒有漏收。補存只寫入本機封存，不會解除漏收警示。</p>
         <div class="talk-row"><select id="talk-room" aria-label="選擇 Talk 聊天室" aria-describedby="talk-hint" disabled><option value="">${online?'正在載入聊天室…':'請先連線並開啟監聽'}</option></select>
@@ -61,6 +74,48 @@ export function createTalkReview({root,api,action,escape}){
     delivery=el('delivery')&&createDelivery({root:el('delivery'),api,action});
     const room=el('room'),preview=el('preview'),confirm=el('confirm'),apply=el('apply'),result=el('result'),confirmation=el('confirmation');
     const quality=el('quality'),refresh=el('refresh'),summary=el('summary');
+    const panel=el('recovery-panel');
+    async function loadRecovery(){
+      if(!panel||!online||account.kind!=='line'||!m.streams?.talk)return;
+      panel.hidden=false;
+      const mode=el('recovery-mode'),agree=el('recovery-confirm'),save=el('recovery-save'),reload=el('recovery-refresh'),status=el('recovery-status');
+      const modes={off:'關閉',observe:'僅觀察',active:'主動恢復'};
+      let state,busy=false;
+      function controls(){
+        const changed=state&&(state.uncertain?mode.value==='off':Object.hasOwn(modes,mode.value)&&mode.value!==state.mode);
+        mode.disabled=busy||!state||state.uncertain===true;
+        save.textContent=state?.uncertain?'重新關閉':'套用模式';
+        agree.disabled=busy||!changed||mode.value==='off';
+        save.disabled=busy||!changed||mode.value!=='off'&&!agree.checked;
+        reload.disabled=busy;
+      }
+      async function request(write=false){
+        if(session!==current||busy)return;
+        controls();if(write&&save.disabled)return;
+        const options=write?{method:'PUT',body:JSON.stringify({mode:mode.value,revision:state.revision,confirmed:true})}:undefined;
+        busy=true;agree.checked=false;controls();
+        status.textContent=write?'正在套用…':'正在讀取…';
+        try{
+          const value=await api(base+'/monitor/talk-recovery',options);
+          if(session!==current)return;
+          if(!Object.hasOwn(modes,value?.mode)||!Number.isSafeInteger(value.revision)||value.revision<0)throw new Error();
+          state=value;mode.value=value.uncertain?'off':value.mode;
+          status.textContent=value.uncertain?'無法確認上次設定，請重新關閉再選擇模式。':'目前模式 · '+modes[value.mode];
+        }catch(error){
+          if(session!==current)return;
+          state=null;status.textContent=error?.code==='talk_recovery_unavailable'?'請等 Talk 收訊就緒後重新讀取模式。':'無法確認目前模式，請重新讀取。';
+        }finally{if(session===current){busy=false;controls();}}
+      }
+      mode.addEventListener('change',()=>{agree.checked=false;controls();});
+      agree.addEventListener('change',controls);
+      save.addEventListener('click',()=>request(true));
+      reload.addEventListener('click',()=>request());
+      panel.addEventListener('toggle',()=>{
+        agree.checked=false;controls();
+        if(panel.open)return request();
+      });
+      return request();
+    }
     let eligible=[],revision=0,pending,qualityRequest=0;
     async function loadQuality(){
       const request=++qualityRequest;refresh.disabled=true;
@@ -134,7 +189,7 @@ export function createTalkReview({root,api,action,escape}){
     confirm.addEventListener('change',()=>{apply.disabled=!pending||!confirm.checked;});
     apply.addEventListener('click',()=>reconcile(true));
     clearConfirmation();preview.disabled=true;
-    return Promise.all([loadQuality(),loadRooms()]);
+    return Promise.all([loadQuality(),loadRooms(),loadRecovery()]);
   }
   return {render,deactivate};
 }
