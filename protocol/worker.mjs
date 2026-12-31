@@ -23,7 +23,12 @@ async function stopMonitor(accountId){
 }
 // readline also ends a line at U+2028/U+2029, which JSON.stringify leaves raw.
 const separators=new RegExp(`[${String.fromCharCode(0x2028,0x2029)}]`,'g');
-const emit=value=>process.stdout.write(JSON.stringify(value,(_,v)=>typeof v==='bigint'?{$bigint:String(v)}:v).replace(separators,c=>`\\u${c.charCodeAt(0).toString(16)}`)+'\n');
+function emit(value,checkPage=false){
+  const line=JSON.stringify(value,(_,v)=>typeof v==='bigint'?{$bigint:String(v)}:v).replace(separators,c=>`\\u${c.charCodeAt(0).toString(16)}`);
+  // 父端會結束送出超長行的子程序。先檢查最終轉義長度，避免單次對帳中斷整台服務的收訊。
+  if(checkPage&&line.length>2_000_000)throw new HubError(502,'protocol_mismatch','The requested history page exceeds the local limit.');
+  return process.stdout.write(line+'\n');
+}
 function authorizeDispatch(id){
   return new Promise((resolve,reject)=>{
     const denied=()=>reject(new SendRejectedError(403,'send_authorization_revoked','Send authorization expired or changed during preparation. No message was sent.'));
@@ -74,6 +79,14 @@ async function handle(request){
         case 'check':result=await driver.check();break;
         case 'discover':result=await driver.discover();break;
         case 'read':result=await driver.read(params.chat,params.limit,params.cursor);break;
+        case 'recent_talk':{
+          if(sessions.get(driver)!==params.session)throw new HubError(409,'account_disconnected','The account session changed.');
+          result=await driver.recentTalk(params.chat,params.limit);
+          // RPC 完成時再確認一次，避免重連競態把舊 session 的頁面交給新連線。
+          if(drivers.get(accountId)!==driver||sessions.get(driver)!==params.session)throw new HubError(409,'account_disconnected','The account session changed.');
+          if(!Array.isArray(result))throw new HubError(502,'protocol_mismatch','LINE returned an unexpected history response.');
+          break;
+        }
         case 'media':result=await driver.media(params.chat,params.message);break;
         case 'send_flex':result=await driver.sendFlex(params.chat,params.input,()=>authorizeDispatch(id));break;
         case 'resolve_names':result=await driver.resolveMessageNames(params.chat,(params.messages ?? []).slice(0,100));break;
@@ -109,7 +122,7 @@ async function handle(request){
     // before its replacement starts. Different accounts also remain independent.
     if(controlMethods.has(method))await control(accountId,operation);else await operation();
     result=await result;
-    emit({type:'result',id,result});
+    emit({type:'result',id,result},method==='recent_talk');
   }catch(error){
     const checked=method==='check'?accountCheckError(error):error,safe=publicError(checked);
     emit({type:'result',id,error:{status:safe.status,code:safe.code,message:safe.message,rejected_send:error instanceof SendRejectedError,...(method==='check'?{accountDiagnostic:checked.accountDiagnostic}:{})}});

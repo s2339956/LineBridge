@@ -38,6 +38,11 @@ export function normalizeMessage(raw, extra={}) {
     contentType: String(raw.contentType ?? 'NONE'), ...(mediaDescriptor(raw)?{media:mediaDescriptor(raw)}:{}), ...(card?{card:card.card}:{}), ...extra };
 }
 
+function validateRecentTalk(chat,limit) {
+  if(!chat||typeof chat.id!=='string'||!chat.id||!['direct','group'].includes(chat.kind))fail(400,'invalid_input','Recent Talk history requires one direct or group chat.');
+  if(!Number.isInteger(limit)||limit<1||limit>100)fail(400,'invalid_input','Recent Talk history limit must be an integer from 1 to 100.');
+}
+
 export function squareMessages(response) {
   const unique = new Map();
   for (const event of response.events ?? []) {
@@ -201,6 +206,35 @@ export class LineDriver {
     }
     return {messages:await this.resolveMessageNames(chat,messages.sort((a,b)=>String(a.timestamp).localeCompare(String(b.timestamp)))),cursor:null,coverage:'Recent messages returned by LINE; full historical sync is not supported.'};
   }
+  async recentTalk(chat,limit) {
+    validateRecentTalk(chat,limit);
+    const owner=this.client.profile?.mid;
+    if(typeof owner!=='string'||!owner)fail(502,'protocol_mismatch','LINE account identity is unavailable.');
+    const deadline=AbortSignal.any([this.abort.signal,AbortSignal.timeout(15000)]);
+    const aborted=new Promise((_,reject)=>deadline.aborted?reject(deadline.reason):deadline.addEventListener('abort',()=>reject(deadline.reason),{once:true}));
+    return this.monitorRequest(deadline,async()=>{
+      const response=await Promise.race([this.client.request.request([[11,2,chat.id],[8,3,limit]],'getRecentMessagesV2',4,false,'/S4'),aborted]);
+      deadline.throwIfAborted();
+      if(!Array.isArray(response)||response.length>limit||response.length>100)fail(502,'protocol_mismatch','LINE returned an unexpected history response.');
+      const page=response.map(item=>this.client.thrift.rename_thrift('Message',item));
+      // 安全限制：整頁先核對原始路由，任何錯房資料都不得進入解密或部分回傳。
+      const belongs=raw=>{
+        if(!raw||typeof raw.from!=='string'||!raw.from||typeof raw.to!=='string')return false;
+        const type=raw.toType,typeMatches=type==null||(chat.kind==='direct'?[0,'0','USER']:[1,'1','ROOM',2,'2','GROUP']).includes(type);
+        return typeMatches&&(chat.kind==='direct'?(raw.from===owner&&raw.to===chat.id||raw.from===chat.id&&raw.to===owner):raw.to===chat.id&&raw.from!==chat.id);
+      };
+      if(page.some(raw=>!belongs(raw)))fail(502,'protocol_mismatch','LINE returned history outside the requested chat.');
+      const messages=[];
+      for(const raw of page){
+        try{
+          const decrypted=await Promise.race([this.decryptMessage(raw),aborted]);deadline.throwIfAborted();
+          // 房間識別欄位沿用已驗證的原始信封，不信任解密結果覆寫 scope。
+          messages.push(normalizeMessage({...decrypted,id:raw.id,from:raw.from,createdTime:raw.createdTime,timestamp:raw.timestamp,contentType:raw.contentType}));
+        }catch{deadline.throwIfAborted();messages.push(normalizeMessage({...raw,text:''},{unavailableReason:'E2EE decryption failed; this message was not exposed.'}));}
+      }
+      return messages.sort((a,b)=>String(a.timestamp).localeCompare(String(b.timestamp)));
+    });
+  }
   async media(chat,message) {
     const deadline=AbortSignal.any([this.abort.signal,AbortSignal.timeout(MEDIA_TIMEOUT_MS)]);
     return this.monitorRequest(deadline,async()=>{
@@ -317,6 +351,7 @@ export class DemoDriver {
   async check() { return {displayName:'Sample account',mid:'synthetic'}; }
   async discover() { return {chats:this.rooms,warnings:[]}; }
   async read(chat,limit) { return {messages:(this.messages.get(chat.id) ?? []).slice(-limit),cursor:null,coverage:'Synthetic sandbox data. No LINE network calls.'}; }
+  async recentTalk(chat,limit) {validateRecentTalk(chat,limit);return (this.messages.get(chat.id) ?? []).slice(-limit);}
   async send(chat,text) {
     const message={id:`demo-${randomUUID()}`,senderId:'synthetic',text,timestamp:new Date().toISOString(),contentType:'NONE'};
     const list=this.messages.get(chat.id) ?? []; list.push(message);this.messages.set(chat.id,list.slice(-100));

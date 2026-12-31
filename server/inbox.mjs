@@ -3,16 +3,24 @@ import {fail} from './errors.mjs';
 import {indexMessage} from './search.mjs';
 import {MONITOR_STALE_AFTER_MS,refreshIntervalSeconds,retentionDays} from './monitor-policy.mjs';
 
-export function capture(store,vault,account,chat,message){
+function validateMessage(message){
   if(!message||typeof message.id!=='string'||!message.id||message.id.length>150||JSON.stringify(message).length>100000)fail(502,'invalid_message','Invalid incoming message.');
-  return store.transaction(()=>{
-    if(!store.setting(`monitor:${account}`,false)||!store.chat(account,chat)?.enabled)return null;
-    const eventId=randomUUID(),cipher=vault.seal(message,`message:${eventId}`);
-    const inserted=store.db.prepare('INSERT OR IGNORE INTO messages(event_id,account_id,chat_id,message_id,cipher,at) VALUES(?,?,?,?,?,?)').run(eventId,account,chat,message.id,cipher,new Date().toISOString());
-    if(!inserted.changes)return null;
-    indexMessage(store,vault,Number(inserted.lastInsertRowid),message);
-    return Number(inserted.lastInsertRowid);
-  });
+}
+function captureValidated(store,vault,account,chat,message){
+  if(!store.setting(`monitor:${account}`,false)||!store.chat(account,chat)?.enabled)return null;
+  const eventId=randomUUID(),cipher=vault.seal(message,`message:${eventId}`);
+  const inserted=store.db.prepare('INSERT OR IGNORE INTO messages(event_id,account_id,chat_id,message_id,cipher,at) VALUES(?,?,?,?,?,?)').run(eventId,account,chat,message.id,cipher,new Date().toISOString());
+  if(!inserted.changes)return null;
+  indexMessage(store,vault,Number(inserted.lastInsertRowid),message);
+  return Number(inserted.lastInsertRowid);
+}
+// 對帳批次已持有交易時共用同一套加密、去重、tombstone 與索引流程，避免巢狀交易。
+export function captureInTransaction(store,vault,account,chat,message){
+  if(!store.db.isTransaction)fail(500,'transaction_required','Capture requires an active database transaction.');
+  validateMessage(message);return captureValidated(store,vault,account,chat,message);
+}
+export function capture(store,vault,account,chat,message){
+  validateMessage(message);return store.transaction(()=>captureValidated(store,vault,account,chat,message));
 }
 export function cachedNames(store,vault,account){
   const cipher=store.secret(account,'bridge.aliases.v1');

@@ -53,8 +53,8 @@ ${request}
 export function knowledgeTimelineMarkup(messages = [], coverage = [], escape = knowledgeEscape, coverageOnly = false, offset = DEFAULT_OFFSET) {
   const rows = Array.isArray(messages) ? messages : [];
   const segments = Array.isArray(coverage) ? coverage : [];
-  const coverageLabels = {observed: '已觀察', unknown: '未知', offline: '中斷', off: '已關閉', gap: '可能漏訊'};
-  const reasonLabels = {future: '尚未到達', no_history: '無紀錄', no_history_yet: '無紀錄', receiver_stale: '長時間未確認收訊', unconfirmed_restart: '重啟後未確認', service_restart: '服務重啟', service_shutdown: '服務已停止', login_required: '需重新登入', monitor_start_failed: '監控啟動失敗', receiver_retry: '接收重試中', connection_lost: '連線中斷', connection_retry: '等待重連', monitor_starting: '監控啟動中', monitor_disabled: '監控已關閉', connection_restored: '重新連線', talk_full_sync: 'LINE 重新同步', talk_baseline: '一般聊天室', openchat_baseline: '社群', chat_designated: '等待基準確認', offline: '收訊中斷', gap: '可能漏訊'};
+  const coverageLabels = {confirmed_idle:'已確認閒置',recovered:'已恢復同步',observed: '已觀察', unknown: '未知', offline: '中斷', off: '已關閉', gap: '可能漏訊'};
+  const reasonLabels = {talk_confirmed_idle:'進度未變且已確認',talk_recovered:'此輪已完成，請依原文核對',future: '尚未到達', no_history: '無紀錄', no_history_yet: '無紀錄', receiver_stale: '長時間未確認收訊', unconfirmed_restart: '重啟後未確認', service_restart: '服務重啟', service_shutdown: '服務已停止', login_required: '需重新登入', monitor_start_failed: '監控啟動失敗', receiver_retry: '接收重試中', connection_lost: '連線中斷', connection_retry: '等待重連', monitor_starting: '監控啟動中', monitor_disabled: '監控已關閉', connection_restored: '重新連線', talk_full_sync: 'LINE 重新同步', talk_baseline: '一般聊天室', openchat_baseline: '社群', chat_designated: '等待基準確認', offline: '收訊中斷', gap: '可能漏訊'};
   const coverageMarkup = segments.length ? `<div class="knowledge-coverage" aria-label="涵蓋狀態">${segments.map(segment => { const state = segment.state || 'unknown', reason = reasonLabels[segment.reason] || coverageLabels[state] || '狀態待確認'; return `<span class="knowledge-coverage-segment ${escape(state)}" title="${escape(reason)}">${escape(coverageLabels[state] || '未知')} · ${escape(reason)} · ${escape(formatAt(segment.startTime,offset))}–${escape(formatAt(segment.endTime,offset))}</span>`; }).join('')}</div>` : '<p class="knowledge-empty-note">這個時間範圍目前沒有可確認的涵蓋紀錄。</p>';
   if(coverageOnly)return coverageMarkup;
   const messageRow = message => `<li class="knowledge-timeline-row"><span class="knowledge-sequence">#${escape(message.sequence)}</span><div><time datetime="${escape(message.timestamp || '')}">${escape(formatAt(message.timestamp,offset))}</time><strong>${escape(message.senderName || '未取得暱稱')}</strong><p dir="auto">${message.unreadable ? '無法解密此訊息' : text(message.text || '') || '<span class="muted">（沒有文字內容）</span>'}</p>${message.truncated ? '<span class="knowledge-mask-note">已截短，請回查封存原文</span>' : ''}${message.codesMasked ? '<span class="knowledge-mask-note">已套用遮罩</span>' : ''}</div></li>`;
@@ -306,7 +306,7 @@ export function createKnowledge({api, action = async job => job(), escape = know
       ?`已處理 ${number(runProgress.processed)} 則，新增 ${number(runProgress.saved)} 項`
       :prepared?`已整理至序號 ${number(runProgress.cursor)} · 本批待整理 ${number(pending)} 則${prepared.hasMore?'，還有下一批':''}`:'尚未載入';
     root.querySelector('#knowledge-run-status').textContent=runNotice||(!hasRoom()?'請先選擇已指定的聊天室。':'');
-    const warning=prepared?.coverage?.intervals?.some(i=>i.state!=='observed'&&i.reason!=='future');
+    const warning=prepared?.coverage?.intervals?.some(i=>!['observed','confirmed_idle','recovered'].includes(i.state)&&i.reason!=='future');
     root.querySelector('#knowledge-message-count').textContent=prepared?`${warning?'有未確認區間 · ':''}${number(pending)} 則待整理`:'';
     root.querySelector('#knowledge-window-status').textContent=hasRoom()
       ?`${selectedWindow.period==='week'?'週報':'日報'} · ${prepared?.date||selectedWindow.date} 起 · UTC${selectedWindow.offset} · ${loadingRoom?'載入中…':prepared?'本機封存':'請載入範圍'}`:'請先選擇帳號與聊天室。';

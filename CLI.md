@@ -328,7 +328,9 @@ permission and do not update an already running service binary.
 
 ### Read results, coverage and permissions
 
-Use `list` for saved items, `source` for the cited message context, and `coverage` for the observed window. `list` returns newest-first `items`, `hasMore`, `nextBefore`, `scanned` and `untrustedContent:true`; its `limit` is 1–50, so preserve all filters and `nextBefore` when paging. `source` is limited to a cited sequence in the same item and room, with a context radius of 1–25 (default 5). `coverage` can use the calendar window above or one explicit UTC-offset interval up to 366 days. Its `observed`, `unknown`, `offline`, `off` and `gap` states describe only the selected time window; they do not prove complete history or absence of messages.
+Use `list` for saved items, `source` for the cited message context, and `coverage` for the observed window. `list` returns newest-first `items`, `hasMore`, `nextBefore`, `scanned` and `untrustedContent:true`; its `limit` is 1–50, so preserve all filters and `nextBefore` when paging. `source` is limited to a cited sequence in the same item and room, with a context radius of 1–25 (default 5). `coverage` can use the calendar window above or one explicit UTC-offset interval up to 366 days.
+
+Coverage intervals use `observed`, `unknown`, `offline`, `off` and `gap`. Talk can also report `confirmed_idle` (upstream progress verified unchanged) or `recovered` (sync completed) for a long wait after durable acknowledgment. These labels require evidence from the same uninterrupted poll and unchanged monitoring scope. They cover only that poll, leave earlier unknown history intact and do not clear gaps. No coverage state proves that all messages arrived or that none were sent.
 
 For a free-text substring search, pass `query` (1–120 characters). On `list`, add `queryField: "customer"` or `queryField: "subject"` for an exact match after Unicode normalization, case folding and whitespace cleanup. The dashboard uses this mode for related quotes and customers.
 
@@ -508,6 +510,17 @@ Profile verification has a 30-second transport deadline and a 35-second parent/I
 Only an explicit `getProfile` Talk `RequestError` with `AUTHENTICATION_FAILED`, `NOT_AUTHORIZED_DEVICE`, `NOT_AUTHORIZED_SESSION`, or `NOT_AUTHENTICATED` invalidates the session and stops its receivers; automatic probes cease and QR login is required. Generic HTTP 401/403, `FORBIDDEN`, `MUST_REFRESH_V3_TOKEN`, and error text alone are not classified as definitive session invalidation. Failure diagnostics contain only an allowlisted error name/code, category, time, elapsed milliseconds and retry delay. Raw messages, stacks, URLs, headers and SDK response payloads are excluded.
 
 Talk sync uses the adapter's 180-second long-poll deadline. `pollTimeoutMs` and `pollDeadlineAt` describe the current request budget; a pending request does not renew `lastSuccessAt` or extend the configured health threshold. A quiet long poll can therefore be stale before its transport deadline, and stale alone does not prove a timeout. Report the lack of recent success rather than treating a pending poll as healthy. Failed reception stays `retrying` through the next pending attempt until messages and the cursor are durably acknowledged.
+
+When Talk is in scope, `monitor.streams.talk.activity` adds context without changing `health`. Older services can omit it. Keep checking `health`, `lastSuccessAt` and the server's threshold on every stream.
+
+| Talk activity | Interpretation |
+| --- | --- |
+| `long_polling` | `health` is `stale`. The connected, ready receiver is still waiting upstream within the current poll's deadline, with a matching previous success and unchanged scope. Check again for durable completion. |
+| `unconfirmed` | Recent success is missing and the evidence for a continuing upstream wait is insufficient. |
+| `timeout` | The current poll has reached its deadline. Check the next status and failure diagnostic. |
+| `healthy`, `waiting`, `retrying`, `gap`, `disconnected`, `off` | Recent success, awaiting confirmation, retry in progress, possible loss, disconnected or monitoring disabled, respectively. |
+
+The dashboard's `localSetup.accessReady` checks the local grant, protected credential, endpoint, enabled gateway and selected chats. `localSetup.ready` additionally requires `healthy` or `gap` monitor health. Neither grants new permissions. A stale poll does not trigger reconciliation. Only a local administrator can use **監控 → Talk 收訊品質與人工對帳** to view [quality statistics or reconcile one chat](SEARCH.md#manual-talk-reconciliation). The CLI, MCP and AI gateway have no such operations.
 
 LINE can end an idle Talk long poll early with an empty HTTP 410 (observed after about 110 seconds). Such a 410 counts as a successful empty poll only when that same RPC actually ran for at least 20 seconds without cancellation and a follow-up `getLastOpRevision` exactly equals the saved cursor; the unchanged cursor is then durably saved, `lastSuccessAt` advances, the stream stays `running`, and `lastIdleExpiryAt` records the event. A bounded `Retry-After` on that 410 delays the next poll. A quick 410, a non-empty or undecodable 410 body, a newer or older upstream revision, or a failed confirmation remains a visible `retrying` failure with the usual `lastFailure` diagnostics. So `retrying` still means reception needs attention: if it persists across several retries, check the account status and debug log rather than waiting for a new message to clear it.
 

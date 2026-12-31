@@ -10,7 +10,8 @@ import {createArchive} from './archive.js';
 import {createKnowledge} from './knowledge.js';
 import {createDashboard} from './dashboard.js';
 import {createActivity} from './activity.js';
-import {talkDiagnosticMarkup,monitorHealthText,monitorHealthTone} from './talk-status.js';
+import {createTalkReview} from './talk-review.js';
+import {talkActivityText,talkDiagnosticMarkup,monitorHealthText,monitorHealthTone} from './talk-status.js';
 import {monitorRoomsMarkup} from './monitor-ui.js';
 import {aiInstructionsCard,renderAiInstructions} from './ai-instructions.js';
 import {copyText,confirmButton,navIndicator} from './ui.js';
@@ -79,6 +80,7 @@ function renderAccountHealth(a){
   const checked=$('#account-last-checked');if(checked)checked.textContent=short(a.lastChecked);
 }
 function switchTab(tab){
+  if(currentPage==='monitoring'&&tab!=='monitoring')talkReview.deactivate();
   if(currentPage==='knowledge'&&tab!=='knowledge')knowledge.deactivate();
   if(tab==='setup'){openSetup();return;}
   currentPage=tab;document.body.dataset.page=tab;
@@ -136,6 +138,7 @@ const wizard=createWizard({escape,action,nice,avatar,getState:()=>state,getSelec
 });
 const dashboard=createDashboard({getState:()=>state,escape});
 const archive=createArchive({api,action,escape,when,short,getState:()=>state,openChat:async(id,chat)=>{selectedAccount=id;selectedChat=chat;chatFilter='all';chatAiFilter='all';chatSearch='';sendAttempt=null;switchTab('accounts');await loadChats();renderAccounts();}});
+const talkReview=createTalkReview({root:$('#talk-review'),api,action,escape});
 const knowledge=createKnowledge({api,action,escape,when,short,getState:()=>state,getSelection:()=>({accountId:selectedAccount,chatId:selectedChat})});
 $('#access-ai-instructions').innerHTML=aiInstructionsCard('access-ai-prompt');
 $('#account-dialog').addEventListener('cancel',()=>wizard.cancelNewAccount());
@@ -355,6 +358,7 @@ function renderMonitoring(){
   if(options!==monitorOptions){$('#monitor-account').innerHTML=state.accounts.length?state.accounts.map(a=>`<option value="${escape(a.id)}">${escape(accountName(a))}${a.kind==='demo'?' · 沙盒':''}</option>`).join(''):'<option value="">尚無帳號</option>';monitorOptions=options;}
   renderRetention();$('#monitor-account').value=monitorAccount || '';$('#monitor-account').disabled=!state.accounts.length;
   const a=state.accounts.find(a=>a.id===monitorAccount),m=a?.monitor ?? {enabled:false,status:'off',storedMessages:0};
+  if(currentPage==='monitoring')talkReview.render(a??null);
   const toggle=$('#toggle-monitor');toggle.setAttribute('aria-checked',String(!!m.enabled));toggle.disabled=!a||(!m.enabled&&a.status!=='connected');
   const live=a&&m.enabled&&a.status==='connected'&&monitorHealthTone(m)==='good',facts=a?[a.status==='connected'&&m.enabled?monitorHealthText(m):nice(a.status==='connected'?m.status:m.enabled?'disconnected':'off'),`${a.designatedChats} 個聊天室`,...(a.localSetup?.grantActive&&a.localSetup.autoMonitorNewChats?['自動加入新聊天室']:[]),`已存 ${(m.storedMessages || 0).toLocaleString('zh-TW')} 則`,...(m.unreadableMessages>0?[`其中 ${m.unreadableMessages.toLocaleString('zh-TW')} 則無法解密`]:[]),...(m.coverageSince?[`涵蓋自 ${short(m.coverageSince)}`]:[]),...(m.lastMessage?[`最新 ${short(m.lastMessage)}`]:[])]:[];
   $('#monitor-detail').innerHTML=a?`<span class="dot ${live?'good live':m.enabled?'warn':''}"></span>${escape(facts.join(' · '))}`:'';
@@ -362,9 +366,9 @@ function renderMonitoring(){
   const healthLabel={healthy:'正常',stale:`超過 ${(m.staleAfterMs??75000)/1000} 秒未成功`,waiting:'等待首次成功',initializing:'同步中',retrying:'重試中',gap:'可能有漏訊息',disconnected:'帳號未連線',off:'已停止',sandbox:'沙盒',no_chats:'尚未開放聊天室'};
   const acknowledging=document.activeElement?.id==='acknowledge-gap';
   const diagnosticsOpen=$('#monitor-streams [data-talk-diagnostics]')?.open;
-  $('#monitor-streams').innerHTML=a?streams.map(s=>{const kind=s.health==='healthy'?'good':['stale','retrying','disconnected','gap'].includes(s.health)?'warn':'',tip=[`最後成功：${s.lastSuccessAt?when(s.lastSuccessAt):s.channel==='demo'?'沙盒不輪詢 LINE':'尚無紀錄'}`,...(s.lastAttemptAt?[`最後嘗試：${when(s.lastAttemptAt)}`]:[]),...(s.channel!=='talk'&&s.channel!=='demo'?[s.channel]:[])].join('\n');return `<span class="stream" title="${escape(tip)}"><span class="dot ${kind}${kind==='good'?' live':''}"></span>${escape(s.channel==='demo'?'沙盒模式':`${s.channel==='talk'?'一對一與群組':'OpenChat'} · ${healthLabel[s.health]||nice(s.status)}`)}</span>${s.gapAt?`<small class="muted">${escape(`${when(s.gapAt)} LINE 改以完整同步接續，期間可能有漏收的訊息。`)}</small> <button class="btn sm" id="acknowledge-gap" data-gap-at="${escape(s.gapAt)}">我知道了</button>`:''}`;}).join('')||`<span class="stream"><span class="dot"></span>${escape(healthLabel[m.health]||'尚未開始輪詢')}</span>`:'';
+  $('#monitor-streams').innerHTML=a?streams.map(s=>{const kind=s.health==='healthy'?'good':['stale','retrying','disconnected','gap'].includes(s.health)?'warn':'',tip=[`最後成功：${s.lastSuccessAt?when(s.lastSuccessAt):s.channel==='demo'?'沙盒不輪詢 LINE':'尚無紀錄'}`,...(s.lastAttemptAt?[`最後嘗試：${when(s.lastAttemptAt)}`]:[]),...(s.channel!=='talk'&&s.channel!=='demo'?[s.channel]:[])].join('\n');return `<span class="stream" title="${escape(tip)}"><span class="dot ${kind}${kind==='good'?' live':''}"></span>${escape(s.channel==='demo'?'沙盒模式':`${s.channel==='talk'?'一對一與群組':'OpenChat'} · ${talkActivityText(s)||healthLabel[s.health]||nice(s.status)}`)}</span>${s.gapAt?`<small class="muted">${escape(`${when(s.gapAt)} LINE 改以完整同步接續，期間可能有漏收的訊息。`)}</small> <button class="btn sm" id="acknowledge-gap" data-gap-at="${escape(s.gapAt)}">我知道了</button>`:''}`;}).join('')||`<span class="stream"><span class="dot"></span>${escape(healthLabel[m.health]||'尚未開始輪詢')}</span>`:'';
   const talk=streams.find(s=>s.channel==='talk');
-  $('#monitor-streams').insertAdjacentHTML('beforeend',talkDiagnosticMarkup(m.talkDiagnostics,escape,talk));
+  $('#monitor-streams').insertAdjacentHTML('beforeend',talkDiagnosticMarkup(m.talkDiagnostics,escape,talk,m.checkedAt));
   if(diagnosticsOpen)$('#monitor-streams [data-talk-diagnostics]')?.setAttribute('open','');
   $('#monitor-rooms').innerHTML=a?monitorRoomsMarkup(m.rooms,escape,short):'';
   if(acknowledging)$('#acknowledge-gap')?.focus();

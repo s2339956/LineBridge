@@ -4,7 +4,7 @@ import {confirmButton} from './ui.js';
 function receiverFreshness(monitor){
   const value=monitor?.staleAfterMs;
   const snapshot=Number.isSafeInteger(value)&&value>0?`產生指引時服務回傳的門檻為 ${value} ms（${value/1000} 秒）；設定可能變更，執行時仍須重新讀取。`:'';
-  return `每次查詢都以 accounts 實際回傳值 monitor.checkedAt（伺服器時間）與 monitor.staleAfterMs（毫秒）判斷每個串流 lastSuccessAt 的新鮮度，不要硬編碼秒數或用自動更新間隔代替健康門檻。${snapshot}缺少門檻或成功時間時，回報無法確認收訊健康，不要猜測。`;
+  return `每次查詢都以 accounts 實際回傳值 monitor.checkedAt（伺服器時間）與 monitor.staleAfterMs（毫秒）判斷每個串流 lastSuccessAt 的新鮮度，不要硬編碼秒數或用自動更新間隔代替健康門檻。${snapshot}缺少門檻或成功時間時，回報無法確認收訊健康，不要猜測。若 monitor.streams.talk.activity 為 long_polling，說明長輪詢仍在等待，近期未確認。不要將等待視為成功或漏訊，也不要因此重啟或自動補存。`;
 }
 
 // Free text never travels as argv: on Windows cmd.exe (linebridge.cmd) rewrites

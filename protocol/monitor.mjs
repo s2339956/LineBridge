@@ -200,7 +200,12 @@ export class LiveMonitor {
         if(!this.active)break;
         stage='checkpoint';round.phase('checkpoint');const full=response.fullSyncResponse;
         // 只要已確認起點，首輪也可能跳號。缺口必須早於新游標寫入。
-        if(full&&!(full.nextRevision!=null&&BigInt(full.nextRevision)<=BigInt(cursor.revision)))await this.driver.storage.set('gap.talk',{at:new Date().toISOString()});
+        // 回傳完整同步不一定跳號；個別記錄，不能用完整同步代替逐筆接收證據。
+        if(full)round.stats.fullSync=true;
+        if(full&&!(full.nextRevision!=null&&BigInt(full.nextRevision)<=BigInt(cursor.revision))){
+          await this.driver.storage.set('gap.talk',{at:new Date().toISOString()});
+          round.stats.gap=true;
+        }
         const next=nextTalkCursor(cursor,response),advanced=BigInt(next.revision)>BigInt(cursor.revision);
         await this.driver.storage.set('monitor.talk',next);cursor=next;
         round.finish('success',advanced);
@@ -219,8 +224,11 @@ export class LiveMonitor {
             await pause(Math.max(this.talkRearmMs,rpcDiagnostic(failure).retryAfterMs??0),signal);continue;
           }catch(checkpointError){if(!this.active)break;error=checkpointError;}
         }
+        const retryInMs=this.retryDelay(retries++,error);
+        const diagnostic=pollDiagnostic(error,stage,Math.max(0,Math.floor(performance.now()-startedAt)),timeoutMs,retryInMs);
+        if(diagnostic.kind==='timeout'||diagnostic.timeoutOrigin==='receiver_deadline')round.stats.timeout=true;
         round.finish('failed');
-        const retryInMs=this.retryDelay(retries++,error);this.status('talk','retrying','monitor_poll_failed',false,{diagnostic:pollDiagnostic(error,stage,Math.max(0,Math.floor(performance.now()-startedAt)),timeoutMs,retryInMs)});await pause(retryInMs,signal);
+        this.status('talk','retrying','monitor_poll_failed',false,{diagnostic});await pause(retryInMs,signal);
       }
     }
   }

@@ -7,10 +7,20 @@ const duration=value=>{const ms=finite(value);if(ms===null)return '';return ms<1
 const text=(escape,value)=>escape(String(value ?? ''));
 const healthLabels={healthy:'正常',sandbox:'沙盒',stale:'',waiting:'等待首次成功',initializing:'建立接收中',retrying:'重試中',gap:'可能有漏訊息',disconnected:'帳號未連線',off:'已停止',no_chats:'尚未開放聊天室'};
 
+export function talkActivityText(stream){
+  return {long_polling:'長輪詢等待中',unconfirmed:'近期收訊未確認',timeout:'長輪詢已逾時',gap:'可能有漏訊息'}[stream?.activity];
+}
+
 export function monitorHealthText(monitor={}){
   const health=monitor.health;
   if(health==='stale'){
     const threshold=finite(monitor.staleAfterMs);
+    const {talk,...others}=monitor.streams??{};
+    // 只有 Talk 是唯一非健康狀態時才用它解釋帳號警示，避免掩蓋 OpenChat 的錯誤。
+    const label=talkActivityText(talk);
+    if(label&&Object.values(others).every(s=>s.health==='healthy')){
+      return talk.activity==='long_polling'?label+' · '+(threshold===null?'近期':threshold/1000+' 秒內')+'未確認新進度':label;
+    }
     return threshold===null?'超過接收健康門檻未成功接收':`超過 ${threshold/1000} 秒未成功接收`;
   }
   return healthLabels[health]??String(monitor.status??health??'等待中');
@@ -21,11 +31,17 @@ export function monitorHealthTone(monitor={}){
 }
 
 // 診斷只顯示階段與有限耗時，避免把上游游標、聊天室或內容帶到管理介面。
-export function talkDiagnosticMarkup(diagnostic,escape=String,stream={}){
+export function talkDiagnosticMarkup(diagnostic,escape=String,stream={},checkedAt){
   if(!diagnostic||typeof diagnostic!=='object'||!phaseLabels[diagnostic.phase])return '';
-  const phase=talkPhaseLabel(diagnostic.phase,stream),elapsed=duration(diagnostic.elapsedMs);
+  // 與回報的時間戳使用同一台主機的時鐘，避免瀏覽器時間差造成假逾時。
+  const now=Number.isFinite(Date.parse(checkedAt))?Date.parse(checkedAt):Date.now();
+  const phase=talkPhaseLabel(diagnostic.phase,stream,checkedAt),elapsed=duration(diagnostic.elapsedMs);
   const deadlineAt=Date.parse(stream.pollDeadlineAt),hasDeadline=stream.status==='polling'&&Number.isFinite(deadlineAt);
-  const deadline=hasDeadline&&deadlineAt>Date.now();
+  const deadline=hasDeadline&&deadlineAt>now&&stream.activity!=='timeout';
+  const age=now-Date.parse(stream.lastSuccessAt);
+  const timing=diagnostic.phase==='waiting_upstream'&&hasDeadline?[
+    elapsed?'已等待 '+elapsed:'',age>=0?'距上次確認 '+duration(age):'',deadline?'期限剩餘 '+duration(deadlineAt-now):''
+  ].filter(Boolean).join(' · '):'';
   const waiting=diagnostic.phase==='waiting_upstream'?(hasDeadline?(deadline?'長輪詢仍在本次請求期限內，尚未收到上游回應。':'已超過本次請求期限，等待狀態不視為成功。'):'尚無期限資料，等待狀態不視為成功。'):'';
   const recent=Array.isArray(diagnostic.recent)?diagnostic.recent.slice(0,8):[];
   const rows=recent.map(item=>{
@@ -46,13 +62,15 @@ export function talkDiagnosticMarkup(diagnostic,escape=String,stream={}){
   const action=probeLabels[probe?.outcome]?`<span role="status">本輪探查 · ${escape(probeLabels[probe.outcome])} ${duration(probe.durationMs)}</span>`:
     canCheck?`<button class="btn sm" type="button" id="talk-probe" data-attempt="${escape(stream.lastAttemptAt)}">查詢上游進度</button>`:'';
   const check=action?`<p>${action} <small>每輪最多一次，限時 5 秒。帳號進度可能來自其他聊天室或控制事件，無法證明已收訊。</small></p>`:'';
-  return `<details class="talk-diagnostics" data-talk-diagnostics><summary>Talk 收訊診斷 · <span data-talk-phase>${text(escape,phase)}</span></summary><div class="talk-diagnostics-body"><p>${text(escape,waiting||`目前階段 ${phase}${elapsed?`，已經過 ${elapsed}`:''}`)}</p>${check}${warm?`<small>${text(escape,warm)}</small>`:''}${rows?`<ol>${rows}</ol>`:''}</div></details>`;
+  return `<details class="talk-diagnostics" data-talk-diagnostics><summary>Talk 收訊診斷 · <span data-talk-phase>${text(escape,phase)}</span></summary><div class="talk-diagnostics-body"><p>${text(escape,waiting||`目前階段 ${phase}${elapsed?`，已經過 ${elapsed}`:''}`)}</p>${timing?'<p>'+timing+'</p>':''}${check}${warm?`<small>${text(escape,warm)}</small>`:''}${rows?`<ol>${rows}</ol>`:''}</div></details>`;
 }
 
-export function talkPhaseLabel(phase,stream={}){
+export function talkPhaseLabel(phase,stream={},checkedAt){
   if(phase==='waiting_upstream'&&stream.status==='polling'){
     const deadline=Date.parse(stream.pollDeadlineAt);
-    if(deadline<=Date.now())return '長輪詢已逾時';
+    const now=Number.isFinite(Date.parse(checkedAt))?Date.parse(checkedAt):Date.now();
+    if(deadline<=now||stream.activity==='timeout')return '長輪詢已逾時';
+    if(stream.activity==='unconfirmed'||stream.activity==='gap')return talkActivityText(stream);
     if(stream.health==='stale'&&Number.isFinite(deadline))return '近期未確認，長輪詢仍進行中';
   }
   return phaseLabels[phase]??'';

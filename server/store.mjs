@@ -1,3 +1,4 @@
+import {initializeTalkQuality,flushTalkQuality,clearTalkQuality} from './talk-quality.mjs';
 import {initializeKnowledge} from './knowledge-store.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -23,6 +24,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS messages_chat ON messages(account_id,chat_id,seq);
       CREATE TABLE IF NOT EXISTS coverage_history(id INTEGER PRIMARY KEY AUTOINCREMENT,account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,start_time TEXT NOT NULL,end_time TEXT,last_success TEXT,state TEXT NOT NULL CHECK(state IN ('observed','unknown','offline','off','gap')),reason TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS coverage_history_chat ON coverage_history(account_id,chat_id,start_time,id);
+      CREATE INDEX IF NOT EXISTS coverage_unknown_end ON coverage_history(account_id,end_time,start_time,chat_id) WHERE state='unknown' AND end_time IS NOT NULL;
       CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(terms,content='',contentless_delete=1,detail=none,tokenize='ascii');
       CREATE TRIGGER IF NOT EXISTS messages_search_delete AFTER DELETE ON messages BEGIN DELETE FROM message_search WHERE rowid=old.seq; END;
       CREATE TABLE IF NOT EXISTS archive_tombstones(account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat_id TEXT NOT NULL,message_id TEXT NOT NULL,PRIMARY KEY(account_id,chat_id,message_id)) WITHOUT ROWID;
@@ -37,6 +39,7 @@ export class Store {
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_archived ON messages(account_id,at)');
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_unreadable ON messages(account_id,chat_id) WHERE unreadable=1');
     initializeKnowledge(this.db);
+    this.withoutWaiting(()=>initializeTalkQuality(this.db));
     // A process crash after dispatch leaves an unknown outcome; never resend it automatically.
     this.db.prepare("UPDATE sends SET state='unknown' WHERE state='pending'").run();
   }
@@ -56,7 +59,7 @@ export class Store {
   truncateWal() { try{return this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy===0;}catch{return false;} }
   // For synchronous background work: gives up at once instead of blocking the service on another program's lock.
   withoutWaiting(job) { const {timeout}=this.db.prepare('PRAGMA busy_timeout').get();this.db.exec('PRAGMA busy_timeout=0');try{return job();}finally{this.db.exec(`PRAGMA busy_timeout=${timeout}`);} }
-  removeAccount(id) { this.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`maskCodes:${id}`,`monitorRoomsSince:${id}`);this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);clearCoverage(this,id);return this.truncateWal(); }
+  removeAccount(id) { this.db.prepare('DELETE FROM settings WHERE key IN (?,?)').run(`maskCodes:${id}`,`monitorRoomsSince:${id}`);this.db.prepare('DELETE FROM accounts WHERE id=?').run(id);clearCoverage(this,id);clearTalkQuality(this,id);return this.truncateWal(); }
   archived(account,chat) { return {...this.db.prepare('SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS sequence FROM messages WHERE account_id=? AND chat_id=?').get(account,chat)}; }
   expired(account,before,sequence=Number.MAX_SAFE_INTEGER) { return {...this.db.prepare(`SELECT COUNT(*) AS messages,COALESCE(MAX(seq),0) AS sequence FROM messages WHERE ${EXPIRED}`).get(account,before,sequence)}; }
   // Call inside a transaction, with the audit record. The tombstones make the messages_tombstone
@@ -134,5 +137,5 @@ export class Store {
   setting(key,defaultValue) { const r=this.db.prepare('SELECT value FROM settings WHERE key=?').get(key); return r ? JSON.parse(r.value) : defaultValue; }
   setSetting(key,value) { this.db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,JSON.stringify(value));if(key.startsWith('localSetup:')){const revision=`localSetupRevision:${key.slice('localSetup:'.length)}`;this.setSetting(revision,this.setting(revision,0)+1);} }
   transaction(job){this.db.exec('BEGIN IMMEDIATE');try{const result=job();this.db.exec('COMMIT');return result;}catch(error){this.db.exec('ROLLBACK');throw error;}}
-  close() { this.db.close(); }
+  close() { flushTalkQuality(this);this.db.close(); }
 }

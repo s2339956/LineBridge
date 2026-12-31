@@ -227,6 +227,19 @@ CLI_COMMAND events --profile PROFILE_NAME --account ACCOUNT_ID --after AFTER --l
 
 資料指令提供 JSON 標準輸出，結果可能含私人聊天內容。MCP 使用閘道 `/mcp` 的無狀態 Streamable HTTP；HTTP 使用 `/api/v1`。同一台 Windows／Mac／Linux 上可用 `linebridge codex preview` → `install`，明確選擇專案或使用者範圍，確認預覽後安裝 Codex MCP；`linebridge mcp` stdio 轉接器沿用既有受保護 profile，不複製 token，預設只開放讀取工具。另提供 `verify` 與需預覽確認的 `uninstall`。[Codex 安裝、驗證與移除](CODEX.md)。這不會替雲端 Dot 註冊直接 MCP 存取。遠端須使用 HTTPS、窄範圍到期 token，必要時加上 Cloudflare Access 憑證；本機精靈 profile 不能透過通道使用。[MCP 用戶端設定與主機限制](CONNECTIONS.md#mcp-client-setup)、[OpenAPI](openapi.json)。
 
+## Talk 收訊品質與人工對帳
+
+`accounts` 的 `health` 判準不變。若 `monitor.streams.talk.activity` 為 `long_polling`，代表最近一次成功已過新鮮度門檻（`stale`），本輪仍在期限內等待 LINE。證據不足時顯示 `unconfirmed`，超過輪詢期限則可能顯示 `timeout`。等待不算成功。管理端的 `localSetup.accessReady` 只反映本機授權、憑證及設定，`ready` 另要求監控為 `healthy` 或 `gap`。知識庫的收訊紀錄須等本輪持久保存並確認後，才能標為 `confirmed_idle`（已查證上游進度未變）或 `recovered`（已完成同步）。兩者都不能證明零漏訊，缺乏證據的時段仍為 `unknown`。[狀態判讀](CLI.md#receiver-health)
+
+本機管理員在「監控」開啟「**Talk 收訊品質與人工對帳**」。近 30 個 UTC 日曆日的各帳號統計只含次數及耗時等彙總，不含訊息內容。「更新統計」只讀本機。P50、P95、P99 採分桶上限估算。統計約每分鐘批次寫入，異常結束可能遺失尚未寫入的樣本。
+
+「連續失敗」只計本次連線。近 30 日的未知時長只計目前已指定 Talk 聊天室中已結束的 `unknown` 區間，重疊時間只算一次。尚待確認的開放區間不計，去重後超過 4,096 段則顯示「無法計算」。
+
+1. 確認已獲授權後，在已連線、開啟監控的帳號選取一個已指定且有監控起點的 Talk 聊天室（不含 OpenChat），按「**預覽對帳**」。每次向 LINE 讀取最近一頁限時 15 秒，最多 100 則，只顯示核對範圍、已封存、可補存及排除筆數。
+2. 有可補存訊息時，核對聊天室及筆數，勾選同意並於 120 秒內按「**確認補存**」。確認只能使用一次。系統會再向 LINE 讀取一次，重新核對後才整批寫入本機加密封存與搜尋索引。逾時、範圍或頁面資料改變（例如收到新訊息）、結果不明時，請重新預覽。
+
+對帳不會自動執行、不標已讀、不傳送訊息或下載媒體，也不更動授權、游標、成功時間或 `gap`。單頁無法找回更早的歷史。重複、已刪除、時間無效、早於聊天室監控起點、超過保存期限或無法解密的訊息都不補存。備份不會隨補存或刪除更新，請依[備份程序](CLI.md#offline-backup-commands)保護資料庫及金鑰。[保存與排除規則](SEARCH.md#manual-talk-reconciliation)
+
 ## 本機知識整理
 
 在管理頁開啟「知識庫」，選擇已指定的聊天室、日期與時差，按「開始整理」。本機規則會從封存中摘錄日報或週報，列出待辦、待回覆、客戶需求及報價候選。按來源可核對同一聊天室的前後文，按「同客戶」或「同品項報價」可跨日期查找。任務的負責人、期限、回覆與完成狀態可人工修訂。報價須人工確認，同一聊天室、客戶、品項和幣別中，舊的已確認報價會標為已被新版取代。保留最近 20 筆人工修訂。

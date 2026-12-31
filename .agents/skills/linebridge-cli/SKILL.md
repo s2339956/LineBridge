@@ -53,6 +53,12 @@ CLI events --profile P --account A --after AFTER --limit 100
 - FLEX/RICH cards (Official Account notices) carry their alt and display text in `text` plus a `card` object; an empty card has `card.unavailableReason`, so never read it as an empty message. Card images and links are never fetched.
 - `codesMasked: true` means the owner chose to hide suspected verification codes: their digits read `*`. Never guess them, search for candidate digits or ask for the setting to be turned off; point the user to LINE. Masking is best effort. See [masked codes](../../../CLI.md#masked-verification-codes).
 
+## Talk long polls
+
+- Preserve each stream's original `health` and successful timestamp. `monitor.streams.talk.activity` can separately report `long_polling` when a stale stream is still waiting for the upstream response within its deadline. Report the wait as unconfirmed. An active request cannot establish healthy reception. Never restart, send a test, probe or trigger reconciliation just because a poll is waiting.
+- For knowledge coverage, `confirmed_idle` means an idle expiry was checked against unchanged upstream progress and persisted. `recovered` means a delayed sync completed and its checkpoint was acknowledged. Neither proves every message was delivered. Preserve earlier unknown, offline and gap evidence. Never assume a missing field on an older service means receipt was confirmed.
+- Quality reports, the one-page manual comparison and separately confirmed local backfill are dashboard-only. Do not use regular message reads, an administrative endpoint, or a saved grant to imitate a reconciliation or bypass the dashboard.
+
 ## Page bounded results
 
 Page only as far as the request needs, keep every filter unchanged, and stop when results end, the bound is met or a cursor repeats (track the cursors seen). Never create a background watcher or recurring task.

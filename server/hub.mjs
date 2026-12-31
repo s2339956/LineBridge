@@ -11,13 +11,15 @@ import { capture, cachedNames, enrich, inboxMessages, monitorStatus } from './in
 import { fail, HubError, SendRejectedError, publicError, asHubError, invalid } from './errors.mjs';
 import {initializeSearch,searchInput,searchTime,searchArchive,normalizeText} from './search.mjs';
 import {ACCOUNT_CHECK_TIMEOUT_MS,ACCOUNT_CHECK_INTERVAL_MS,accountDiagnostic,accountRetryDelay} from './account-health.mjs';
-import {refreshIntervalSeconds,automaticDiscoveryDelayMs,MIN_REFRESH_INTERVAL_SECONDS,MAX_REFRESH_INTERVAL_SECONDS,MAX_RETENTION_DAYS,RETENTION_CLEANUP_INTERVAL_MS,retentionDays,retentionCutoff} from './monitor-policy.mjs';
-import {recordTalkProgress,talkDiagnostics,probeResult} from './talk-diagnostics.mjs';
+import {MONITOR_STALE_AFTER_MS,refreshIntervalSeconds,automaticDiscoveryDelayMs,MIN_REFRESH_INTERVAL_SECONDS,MAX_REFRESH_INTERVAL_SECONDS,MAX_RETENTION_DAYS,RETENTION_CLEANUP_INTERVAL_MS,retentionDays,retentionCutoff} from './monitor-policy.mjs';
+import {recordTalkProgress,talkDiagnostics,probeResult,observeTalkStatus,talkActivity} from './talk-diagnostics.mjs';
 import {DebugLogging} from './debug-logging.mjs';
 import {validateFlex,assertFlexTransport} from './flex.mjs';
 import {imageResult,audioResult,archivedMedia} from './media.mjs';
 import {cardKind} from './cards.mjs';
 import {maskCodes} from './mask-codes.mjs';
+import {talkQuality,recordTalkRound,recordTalkCheck,unconfirmedDuration} from './talk-quality.mjs';
+import {reconcileTalk} from './talk-reconcile.mjs';
 import {recordMonitorCoverage} from './coverage-history.mjs';
 
 const accountInput=z.object({label:z.string().trim().min(1).max(80),kind:z.enum(['line','demo']).default('line'),device:z.enum(['IOSIPAD','DESKTOPWIN','ANDROIDSECONDARY']).default('IOSIPAD')}).strict();
@@ -130,9 +132,12 @@ export class Hub {
   }
   view(account,chatIds) {
     const r=this.runtime.get(account.id);
+    const monitor=monitorStatus(this.store,account.id,r?.monitorStreams,r?.status??'disconnected',chatIds);
+    const talk=monitor.streams.talk;
+    if(talk)talk.activity=talkActivity(r,talk,Date.parse(monitor.checkedAt),this.store.setting('chatScopeRevision:'+account.id,0));
     return {id:account.id,label:account.label,kind:account.kind,device:account.device,status:r?.status ?? (account.connected ? 'reconnecting' : 'disconnected'),
       profile:r?.profile ?? null,lastChecked:r?.lastChecked ?? null,lastActivity:r?.lastActivity ?? null,error:r?.error ?? null,accountHealth:r?.accountHealth ?? null,
-      canResume:account.kind==='demo'||!!this.store.secret(account.id,'bridge.authToken'),designatedChats:this.store.chats(account.id).filter(c=>c.enabled&&(!chatIds||chatIds.includes(c.id))).length,openchat:'experimental',openchatHistory:this.openchatHistory(account.id),monitor:monitorStatus(this.store,account.id,r?.monitorStreams,r?.status??'disconnected',chatIds)};
+      canResume:account.kind==='demo'||!!this.store.secret(account.id,'bridge.authToken'),designatedChats:this.store.chats(account.id).filter(c=>c.enabled&&(!chatIds||chatIds.includes(c.id))).length,openchat:'experimental',openchatHistory:this.openchatHistory(account.id),monitor};
   }
   accounts(actor) {
     const active=this.actor(actor);
@@ -236,7 +241,9 @@ export class Hub {
       pin:pin=>{if(this.runtime.get(id)===r) r.pin=pin;},
       fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r.status='error';r.error=error;if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
       talkProgress:(value,revision)=>{
-        if(this.runtime.get(id)===r&&!this.stopping&&revision===r.monitorRevision)recordTalkProgress(r,value);
+        if(this.runtime.get(id)!==r||this.stopping||revision!==r.monitorRevision||r.status!=='connected')return;
+        const round=recordTalkProgress(r,value);
+        if(round)quietly(()=>recordTalkRound(this.store,id,round));
       },
       monitor:(stream,revision)=>{
         if(this.runtime.get(id)!==r||this.stopping||revision!==r.monitorRevision)return;
@@ -245,9 +252,16 @@ export class Hub {
           // 涵蓋時間寫入失敗仍保留待確認，下次 polling 再試，不能讓整個共用 worker 結束。
           try{this.store.setSetting(`monitorSince:${id}`,new Date().toISOString());r.awaitingTalk=false;}catch{}
         }
+        let evidence;
+        if(stream.channel==='talk'&&r.status==='connected'){
+          try{
+            evidence=observeTalkStatus(r,stream,this.store.setting('chatScopeRevision:'+id,0),
+              this.store.setting('talkGap:'+id,null),refreshIntervalSeconds(this.store)*1000+MONITOR_STALE_AFTER_MS);
+          }catch{r.talkPoll=null;}
+        }
         if(stream.channel&&stream.status==='running'&&stream.ready===true&&r.status==='connected'){
           // 寫入失敗時保留待確認集合，由下次成功回報重試。
-          recordMonitorCoverage(this.store,id,'observed',stream.channel==='talk'?'talk_baseline':'openchat_baseline',stream.channel);
+          recordMonitorCoverage(this.store,id,'observed',stream.channel==='talk'?'talk_baseline':'openchat_baseline',stream.channel,stream.channel==='talk'?stream.lastSuccessAt:undefined,evidence);
           quietly(()=>markRoomCoverage(this.store,id,r.awaitingCoverage,stream.channel));
         }else if(stream.channel&&stream.status==='retrying'&&r.status==='connected')recordMonitorCoverage(this.store,id,'unknown','receiver_retry',stream.channel);
         r.monitorStreams??={};this.debug.poll(id,stream,r.monitorStreams[stream.channel]);r.monitorStreams[stream.channel]=stream;
@@ -302,7 +316,7 @@ export class Hub {
     const revision=previousRevision+1;this.store.setSetting(`monitorRevision:${id}`,revision);
     const r=this.runtime.get(id);
     if(r){
-      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;r.awaitingCoverage=new Set();r.talkDiagnostics=null;
+      cancelReceiverUpdate(r);r.monitorRevision=revision;r.awaitingTalk=false;r.awaitingCoverage=new Set();r.talkDiagnostics=null;r.talkPoll=null;
       r.monitorStreams=enabled&&account.kind==='demo'?{demo:{channel:'demo',status:'running'}}:{};
     }
     // false marks a start not yet confirmed; coverage begins when the receiver really starts, possibly at a later reconnect. Written first, so an interrupted enable cannot revive an old time.
@@ -332,6 +346,16 @@ export class Hub {
     if(this.store.setting(`monitorRevision:${id}`,0)===revision)this.scheduleDiscovery(id,true);
     this.store.audit('local-admin','monitor.toggle',id,null,enabled?'enabled':'disabled');
     return monitorStatus(this.store,id,r?.monitorStreams,r?.status??'disconnected');
+  }
+  talkQuality(id){
+    this.record(id);
+    return {...talkQuality(this.store,id),unconfirmedMs:unconfirmedDuration(this.store,id),
+      consecutiveFailures:this.runtime.get(id)?.talkDiagnostics?.consecutiveFailures??0};
+  }
+  async talkReconcile(actor,id,chatId,input){
+    const result=await reconcileTalk(this,actor,id,chatId,input);
+    quietly(()=>recordTalkCheck(this.store,id,result));
+    return result;
   }
   async probeTalk(id,input,signal){
     const {lastAttemptAt}=z.object({lastAttemptAt:z.string().datetime()}).strict().parse(input);

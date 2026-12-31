@@ -67,3 +67,9 @@ test('管理介面以臺灣用語解釋版本衝突、寫入授權與稽核紀�
   }
   assert.match(label('knowledge.clear'),/清除/);assert.match(label('knowledge.commit'),/草稿/);
 });
+
+test('知識庫可區分已確認閒置、恢復同步與仍然未知的區段',()=>{
+  const states=['confirmed_idle','recovered','unknown'].map(state=>({state,reason:state==='unknown'?'receiver_stale':'talk_'+state,startTime:'2026-12-30T00:00:00Z',endTime:'2026-12-30T00:01:20Z'}));
+  const html=knowledgeTimelineMarkup([],states);
+  for(const text of ['已確認閒置','已恢復同步','長時間未確認收訊'])assert.ok(html.includes(text));
+});

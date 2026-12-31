@@ -110,6 +110,7 @@ export class ProtocolWorker {
       async login(mode){const email=mode&&typeof mode==='object'?{email:mode.email,password:mode.password}:undefined;const profile=await worker.call('connect',{accountId:id,account,storage:storage.getAll(),qr:mode===true,...(email?{email}:{}),session},240000);this.ready=true;return profile;},
       check:signal=>worker.call('check',{accountId:id},ACCOUNT_CHECK_TIMEOUT_MS+5000,signal),discover:()=>call('discover'),
       read:(chat,limit,cursor)=>call('read',{chat,limit,cursor}),
+      recentTalk:(chat,limit)=>worker.call('recent_talk',{accountId:id,chat,limit,session},20000),
       media:(chat,message)=>call('media',{chat,message}),
       sendFlex:(chat,input,beforeDispatch)=>worker.call('send_flex',{accountId:id,chat,input},40000,undefined,beforeDispatch),
       textCapability:chat=>call('text_capability',{chat}),

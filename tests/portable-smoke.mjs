@@ -148,6 +148,11 @@ try{
   assert.equal((await json(search,{credentials})).results[0].message.text,text);
   assert.equal((await json(['events','--account',account.id],{credentials})).events[0].message.text,text);
   assert.equal((await json(['read','--account',account.id,'--chat','demo-group','--limit','1'],{credentials})).messages[0].text,text);
+  // 解壓後用沙盒驗證專用對帳路由，只比對已存在訊息，不產生額外派送。
+  const reviewBase='/accounts/'+account.id;
+  const preview=await call(reviewBase+'/chats/demo-group/talk-reconcile','POST',{action:'preview',limit:1});
+  assert.equal(preview.checked,1);assert.equal(preview.matched,1);assert.equal(preview.inserted,0);
+  assert.equal((await call(reviewBase+'/talk-quality')).checks,1);
   const knowledgeRoom={accountId:account.id,chatId:'demo-group'},knowledgeWindow={period:'day',date:sent.timestamp.slice(0,10),offset:'+00:00'};
   const knowledge=(action,fields={})=>json(['knowledge','--request-stdin'],{credentials,input:JSON.stringify({action,...knowledgeRoom,...fields})});
   const settings=await call('/knowledge','POST',{action:'settings',...knowledgeRoom});

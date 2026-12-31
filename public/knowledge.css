@@ -44,7 +44,7 @@
 .knowledge-help a{color:var(--accent-text)}
 .knowledge-coverage{display:flex;flex-wrap:wrap;gap:6px;margin:17px 0 15px;padding-bottom:15px;border-bottom:1px solid var(--border)}
 .knowledge-coverage-segment{display:inline-flex;align-items:center;max-width:100%;padding:5px 8px;border-radius:7px;background:var(--surface-2);color:var(--text-2);font-size:11px;font-variant-numeric:tabular-nums}
-.knowledge-coverage-segment.observed{background:var(--accent-soft);color:var(--accent-text)}
+.knowledge-coverage-segment.observed,.knowledge-coverage-segment.confirmed_idle,.knowledge-coverage-segment.recovered{background:var(--accent-soft);color:var(--accent-text)}
 .knowledge-coverage-segment.offline,.knowledge-coverage-segment.gap{background:var(--warn-soft);color:var(--warn-text)}
 .knowledge-coverage-segment.unknown,.knowledge-coverage-segment.off{color:var(--text-3)}
 .knowledge-timeline-list{display:grid;gap:0;margin:0;padding:0;list-style:none}
