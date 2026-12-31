@@ -51,7 +51,7 @@ export function transientDecryptError(error){
 // Bounded polling avoids the library's unhandled push-loop failures. There are
 // no read receipts or send calls in this listener. Cursors advance after durable ACK.
 export class LiveMonitor {
-  constructor(driver,event,capture,{refreshIntervalMs=DEFAULT_REFRESH_INTERVAL_SECONDS*1000,talkRearmMs=TALK_REARM_MS,diagnostics=false,onTalkProgress=()=>{},random=Math.random,pollJitter=Math.random}={}){this.driver=driver;this.event=event;this.reportTalk=value=>{if(this.active)onTalkProgress(value);};this.capture=capture;this.diagnostics=diagnostics;this.random=random;this.pollJitter=pollJitter;this.talkRearmMs=talkRearmMs;this.active=true;this.abort=new AbortController();this.intervalChanged=new AbortController();this.refreshIntervalMs=refreshIntervalMs;this.allowed=new Map();this.rooms=new Map();this.pollStates=new Map();this.square=new SquareSync(this);this.talkTask=this.talkLoop();}
+  constructor(driver,event,capture,{refreshIntervalMs=DEFAULT_REFRESH_INTERVAL_SECONDS*1000,talkRearmMs=TALK_REARM_MS,diagnostics=false,onTalkProgress=()=>{},onTalkSamples,random=Math.random,pollJitter=Math.random}={}){this.driver=driver;this.event=event;this.onTalkSamples=onTalkSamples;this.reportTalk=value=>{if(this.active)onTalkProgress(value);};this.capture=capture;this.diagnostics=diagnostics;this.random=random;this.pollJitter=pollJitter;this.talkRearmMs=talkRearmMs;this.active=true;this.abort=new AbortController();this.intervalChanged=new AbortController();this.refreshIntervalMs=refreshIntervalMs;this.allowed=new Map();this.rooms=new Map();this.pollStates=new Map();this.square=new SquareSync(this);this.talkTask=this.talkLoop();}
   setRefreshInterval(ms){this.refreshIntervalMs=ms;this.intervalChanged.abort();this.intervalChanged=new AbortController();}
   async waitForNextPoll(signal,{jitter=false}={}){
     const since=Date.now(),factor=jitter?0.8+0.4*this.pollJitter():1;
@@ -63,6 +63,8 @@ export class LiveMonitor {
     }
   }
   update(chats){
+    // 自動探索會重送相同清單。只在指定範圍異動時作廢樣本，取消後重新指定也算異動。
+    if(this.onTalkSamples&&(chats.length!==this.allowed.size||chats.some(c=>this.allowed.get(c.id)?.kind!==c.kind)))this.sampleScope=Symbol();
     this.allowed=new Map(chats.map(c=>[c.id,c]));
     if(this.waitingTalk?.probe&&!this.hasTalk())this.waitingTalk.probe.abort();
     this.square.update(chats);
@@ -168,24 +170,34 @@ export class LiveMonitor {
         round.phase('waiting_upstream');
         this.status('talk','polling',undefined,false,{pollTimeoutMs:timeoutMs});
         this.waitingTalk={revision:BigInt(cursor.revision),round,startedAt};
-        let response;
-        try{response=await this.request(signal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));}
+        const pollStartedAt=Date.now(),sampleScope=this.sampleScope;
+        let response,receivedAt;
+        try{response=await this.request(signal,()=>this.driver.client.talk.sync({...cursor,limit:100,timeout:timeoutMs}));receivedAt=Date.now();}
         finally{this.waitingTalk.probe?.abort();this.waitingTalk=null;}
         round.phase('received');
         if(!response||!response.fullSyncResponse&&!response.operationResponse||response.operationResponse?.operations!=null&&!Array.isArray(response.operationResponse.operations))throw Object.assign(new Error('Invalid Talk sync response'),{name:'RequestError'});
         if(!this.active)break;
         round.stats.empty=!response.fullSyncResponse&&!response.operationResponse?.operations?.length;
-        const senders=new Map();
+        // 樣本只屬於這次回應。重試、完整同步或指定範圍改變時，不能把舊收據當成本輪證據。
+        const senders=new Map(),samples=this.onTalkSamples&&!response.fullSyncResponse?new Map():null;
         for(const operation of response.operationResponse?.operations ?? []){
           if(!['SEND_MESSAGE','RECEIVE_MESSAGE',25,26].includes(operation.type)||!operation.message)continue;
           const raw=operation.message,chatId=talkChatId(raw,this.driver.client.profile.mid);
           if(!this.active||!this.allowed.has(chatId))continue;
           let message;
-          stage='decrypt';round.phase('decrypt');try{message=normalizeMessage(await this.request(signal,()=>this.driver.decryptMessage?this.driver.decryptMessage(raw):this.driver.client.e2ee.decryptE2EEMessage(raw)));if(this.decryptRetry?.id===String(raw.id))this.decryptRetry=null;}
+          stage='decrypt';round.phase('decrypt');
+          const decryptStartedAt=Date.now(),decryptStart=performance.now();
+          let decryptMs;
+          try{
+            const decoded=await this.request(signal,()=>this.driver.decryptMessage?this.driver.decryptMessage(raw):this.driver.client.e2ee.decryptE2EEMessage(raw));
+            decryptMs=Math.max(0,Math.round(performance.now()-decryptStart));
+            message=normalizeMessage(decoded);if(this.decryptRetry?.id===String(raw.id))this.decryptRetry=null;
+          }
           catch(error){
             // A transient key lookup or storage ACK failure retries this batch from
             // the durable cursor. Only a permanent failure, or the third consecutive
             // transient one for this message, is archived as an unreadable placeholder.
+            decryptMs??=Math.max(0,Math.round(performance.now()-decryptStart));
             const attempts=this.decryptRetry?.id===String(raw.id)?this.decryptRetry.attempts+1:1;
             if(transientDecryptError(error)&&attempts<3){this.decryptRetry={id:String(raw.id),attempts};throw error;}
             this.decryptRetry=null;message=normalizeMessage({...raw,text:''},{unavailableReason:'E2EE decryption failed; this message was not exposed.'});
@@ -193,7 +205,16 @@ export class LiveMonitor {
           if(this.active&&this.allowed.has(chatId)&&message.id){
             if(this.driver.cachedTalk)try{message=this.driver.cachedTalk(message);}catch{/* 快取損壞不能阻斷收訊。 */}
             stage='capture';round.phase('capture');
-            await this.capture(chatId,message);round.captured(message.timestamp);
+            const captureStart=performance.now();
+            const receipt=await this.capture(chatId,message,{pollStartedAt,receivedAt,decryptStartedAt,decryptMs});
+            const captureMs=Math.round(performance.now()-captureStart);
+            round.captured(message.timestamp);
+            if(receipt&&samples&&samples.size<100&&this.allowed.get(chatId)?.kind!=='openchat')try{
+              const {sequence,storeMs,storedAt}=receipt;
+              if(Number.isSafeInteger(sequence)&&sequence>0&&!samples.has(sequence)&&Number.isSafeInteger(storeMs)&&storeMs>=0&&Number.isSafeInteger(storedAt)&&storedAt>0){
+                samples.set(sequence,{sequence,pollStartedAt,receivedAt,decryptStartedAt,decryptMs,ipcMs:Math.max(0,captureMs-storeMs),storeMs,storedAt});
+              }
+            }catch{/* 診斷收據損壞不能讓已封存的訊息重試。 */}
             if(message.senderId&&!message.senderName&&senders.size<100)senders.set(message.senderId,chatId);
           }
         }
@@ -207,9 +228,15 @@ export class LiveMonitor {
           round.stats.gap=true;
         }
         const next=nextTalkCursor(cursor,response),advanced=BigInt(next.revision)>BigInt(cursor.revision);
+        const checkpointStart=performance.now();
         await this.driver.storage.set('monitor.talk',next);cursor=next;
+        const ackedAt=Date.now(),checkpointMs=Math.max(0,Math.round(performance.now()-checkpointStart));
         round.finish('success',advanced);
         this.status('talk','running',undefined,true);retries=0;
+        if(this.active&&this.sampleScope===sampleScope&&samples?.size)try{
+          const rows=Array.from(samples.values(),row=>({...row,checkpointMs,ackedAt}));
+          void Promise.resolve(this.onTalkSamples(rows)).catch(()=>{});
+        }catch{/* 診斷失敗不能改變已確認的游標或阻塞下一輪。 */}
         void this.warmNames(senders);
         fastEmpty=!response.fullSyncResponse&&response.operationResponse?.operations?.length===0&&performance.now()-startedAt<1000?fastEmpty+1:0;
         await pause(Math.max(this.talkRearmMs,talkRearmDelayMs(fastEmpty)),signal);

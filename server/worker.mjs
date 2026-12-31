@@ -14,7 +14,7 @@ const decode=value=>JSON.parse(value,(_,v)=>v&&typeof v==='object'&&'$bigint' in
 // LINE runs in a private child with no database or HTTP listener. Storage and
 // captured messages are acknowledged only after the parent commits them.
 export class ProtocolWorker {
-  constructor(store,vault,capture) {Object.assign(this,{store,vault,capture});this.pending=new Map();this.events=new Map();}
+  constructor(store,vault,capture) {Object.assign(this,{store,vault,capture});this.pending=new Map();this.events=new Map();this.receipts=new WeakMap();}
   start() {
     if(this.closing)throw new HubError(503,'service_stopping','The LINE worker is draining.');
     if(this.child){
@@ -61,13 +61,34 @@ export class ProtocolWorker {
     }else if(message.type==='event'){
       const emit=this.events.get(message.accountId);
       if(message.event==='monitor_status')emit?.monitor?.(message.value,message.monitorRevision);
-      else if(message.event==='talk_progress')emit?.talkProgress?.(message.value,message.monitorRevision);
+      else if(message.event==='talk_progress'){
+        if(message.value?.phase==='initialize')this.receipts.delete(emit);
+        emit?.talkProgress?.(message.value,message.monitorRevision);
+      }else if(message.event==='talk_samples'){
+        // 子程序回報限本次連線、當輪已成功寫入的序號。一次性消耗，不能靠自報序號讀取舊封存。
+        const batch=this.receipts.get(emit);
+        if(!batch||batch.revision!==message.monitorRevision||!Array.isArray(message.value))return;
+        this.receipts.delete(emit);
+        const rows=message.value.slice(0,100).filter(row=>row?.pollStartedAt===batch.startedAt&&batch.sequences.delete(row.sequence));
+        if(rows.length)emit.talkSamples?.(rows,message.monitorRevision);
+      }
       else if(['qr','pin','fault'].includes(message.event))emit?.[message.event]?.(message.value);
     }else if(message.type==='storage'||message.type==='capture'){
-      let ok=false;
+      let ok=false,receipt;
       try{
         if(!this.store.account(message.accountId))throw new Error('Unknown account');
-        if(message.type==='capture')this.capture(message.accountId,message.chatId,message.message);
+        if(message.type==='capture'){
+          const start=performance.now(),sequence=this.capture(message.accountId,message.chatId,message.message);
+          const listener=this.events.get(message.accountId),startedAt=message.pollStartedAt,revision=message.monitorRevision;
+          if(listener&&Number.isSafeInteger(sequence)&&sequence>0&&Number.isSafeInteger(startedAt)&&Number.isSafeInteger(revision)){
+            receipt={sequence,storeMs:Math.max(0,Math.round(performance.now()-start)),storedAt:Date.now()};
+            let batch=this.receipts.get(listener);
+            if(!batch||batch.startedAt!==startedAt||batch.revision!==revision){
+              batch={startedAt,revision,sequences:new Set()};this.receipts.set(listener,batch);
+            }
+            if(batch.sequences.size<100)batch.sequences.add(sequence);
+          }
+        }
         else {
           if(typeof message.key!=='string'||message.key.length>256)throw new Error('Invalid storage key');
           if(message.key==='gap.talk'&&message.operation==='set'){
@@ -82,7 +103,7 @@ export class ProtocolWorker {
         }
         ok=true;
       }catch{}
-      this.write({type:message.type==='capture'?'capture_ack':'storage_ack',id:message.id,ok});
+      this.write({type:message.type==='capture'?'capture_ack':'storage_ack',id:message.id,ok,...(receipt?{receipt}:{})});
     }
   }
   call(method,params={},timeout=40000,signal,beforeDispatch){
@@ -110,6 +131,7 @@ export class ProtocolWorker {
       async login(mode){const email=mode&&typeof mode==='object'?{email:mode.email,password:mode.password}:undefined;const profile=await worker.call('connect',{accountId:id,account,storage:storage.getAll(),qr:mode===true,...(email?{email}:{}),session},240000);this.ready=true;return profile;},
       check:signal=>worker.call('check',{accountId:id},ACCOUNT_CHECK_TIMEOUT_MS+5000,signal),discover:()=>call('discover'),
       read:(chat,limit,cursor)=>call('read',{chat,limit,cursor}),
+      recentTalkIds:(chat,limit)=>worker.call('recent_talk_ids',{accountId:id,chat,limit,session},20000),
       recentTalk:(chat,limit)=>worker.call('recent_talk',{accountId:id,chat,limit,session},20000),
       media:(chat,message)=>call('media',{chat,message}),
       sendFlex:(chat,input,beforeDispatch)=>worker.call('send_flex',{accountId:id,chat,input},40000,undefined,beforeDispatch),

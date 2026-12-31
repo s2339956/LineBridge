@@ -110,6 +110,20 @@ export function createApps({hub,tunnels,root,adminPort=3210,gatewayPort=3211,clo
   admin.post('/admin/accounts/:id/chats/:chatId/talk-reconcile',asyncRoute(async(req,res)=>{
     res.json(await hub.talkReconcile(adminActor,req.params.id,req.params.chatId,jsonBody(req)));
   }));
+  admin.post('/admin/accounts/:id/chats/:chatId/talk-reports',(req,res)=>{
+    res.json(hub.talkReports.request(req.params.id,req.params.chatId,jsonBody(req)));
+  });
+  admin.post('/admin/accounts/:id/chats/:chatId/talk-acceptance',(req,res)=>{
+    res.json(hub.talkAcceptance(req.params.id,req.params.chatId,jsonBody(req)));
+  });
+  admin.get('/admin/accounts/:id/chats/:chatId/talk-latency',(req,res)=>{
+    const options={};
+    for(const [key,value] of Object.entries(req.query)){
+      if(!['before','limit'].includes(key)||typeof value!=='string'||!/^[1-9]\d*$/.test(value))fail(400,'invalid_input','Invalid Talk latency parameters.');
+      options[key]=Number(value);
+    }
+    res.json(hub.talkLatency(req.params.id,req.params.chatId,options));
+  });
   admin.get('/admin/accounts/:id/talk-quality',(req,res)=>res.json(hub.talkQuality(req.params.id)));
   admin.post('/admin/accounts/:id/monitor/talk-probe',asyncRoute(async(req,res)=>{
     const controller=new AbortController(),cancel=()=>{if(!res.writableEnded)controller.abort();};res.once('close',cancel);

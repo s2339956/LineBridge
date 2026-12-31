@@ -57,7 +57,9 @@ CLI events --profile P --account A --after AFTER --limit 100
 
 - Preserve each stream's original `health` and successful timestamp. `monitor.streams.talk.activity` can separately report `long_polling` when a stale stream is still waiting for the upstream response within its deadline. Report the wait as unconfirmed. An active request cannot establish healthy reception. Never restart, send a test, probe or trigger reconciliation just because a poll is waiting.
 - For knowledge coverage, `confirmed_idle` means an idle expiry was checked against unchanged upstream progress and persisted. `recovered` means a delayed sync completed and its checkpoint was acknowledged. Neither proves every message was delivered. Preserve earlier unknown, offline and gap evidence. Never assume a missing field on an older service means receipt was confirmed.
-- Quality reports, the one-page manual comparison and separately confirmed local backfill are dashboard-only. Do not use regular message reads, an administrative endpoint, or a saved grant to imitate a reconciliation or bypass the dashboard.
+- Historical ID comparison, message timing, controlled reception tests, daily or weekly reports and separately confirmed backfill are dashboard-only. Do not use regular message reads, an administrative endpoint, or a saved grant to imitate a reconciliation or bypass the dashboard.
+- Distinguish a historical ID match from permission to backfill. With explicit approval the dashboard can compare IDs from before monitoring began. A missing ID can remain ineligible for backfill. A local-only row may fall outside the latest page, even at the same timestamp. A zero count is not proof of complete delivery.
+- Use actual timing samples where available. Message-to-archive time includes clock differences. For older rows the processing stages are unknown. Never invent a stage duration, start a recurring comparison, send test codes, or enable a report to establish readiness. A controlled test relies on a person sending the displayed code from the other endpoint.
 
 ## Page bounded results
 

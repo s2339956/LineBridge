@@ -18,8 +18,11 @@ import {validateFlex,assertFlexTransport} from './flex.mjs';
 import {imageResult,audioResult,archivedMedia} from './media.mjs';
 import {cardKind} from './cards.mjs';
 import {maskCodes} from './mask-codes.mjs';
+import {saveTalkSamples,talkLatency} from './talk-latency.mjs';
+import {observeAcceptance,talkAcceptance} from './talk-acceptance.mjs';
+import {initializeTalkReports,TalkReports} from './talk-reports.mjs';
 import {talkQuality,recordTalkRound,recordTalkCheck,unconfirmedDuration} from './talk-quality.mjs';
-import {reconcileTalk} from './talk-reconcile.mjs';
+import {inspectTalk,reconcileTalk} from './talk-reconcile.mjs';
 import {recordMonitorCoverage} from './coverage-history.mjs';
 
 const accountInput=z.object({label:z.string().trim().min(1).max(80),kind:z.enum(['line','demo']).default('line'),device:z.enum(['IOSIPAD','DESKTOPWIN','ANDROIDSECONDARY']).default('IOSIPAD')}).strict();
@@ -115,6 +118,7 @@ export class Hub {
     this.debug=new DebugLogging(store);
     initializeSearch(store,vault);
     this.knowledgeRunner=new KnowledgeRunner(this,adminActor);
+    this.talkReports=new TalkReports(this,adminActor);
     this.worker=new ProtocolWorker(store,vault,(id,chat,message)=>this.capture(id,chat,message));
     this.driverFactory=driverFactory ?? ((a,s,e)=>a.kind==='demo' ? new DemoDriver() : this.worker.driver(a,e));
     this.runtime=new Map();this.queues=new Map();this.retentionChanges=new Map();this.monitorQueues=new Map();this.rates=new Map();this.stopping=false;
@@ -212,13 +216,15 @@ export class Hub {
     if(this.rates.size>1000) for(const [k,v] of this.rates) if(now-v.at>60000) this.rates.delete(k);
   }
   async initialize() {
+    // 只有取得服務生命週期租約的 Hub 啟動才可接管中斷 claim；單純開啟 Store 不得改動執行中狀態。
+    initializeTalkReports(this.store.db);
     // Reconnecting can take long, and clean-up covers disconnected accounts, so it does not wait for it.
     if(!this.stopping){this.retentionTimer=setInterval(()=>quietly(()=>{this.cleanExpired()?.catch(()=>{});}),RETENTION_CLEANUP_INTERVAL_MS);this.retentionTimer.unref();}
     // 舊程序留下的開放區段不能跨服務世代延伸；重啟先封成離線，再由當代基準重新確認。
     for(const account of this.store.accounts())if(this.store.setting(`monitor:${account.id}`,false)===true)recordMonitorCoverage(this.store,account.id,'offline','service_restart');
     await Promise.allSettled(this.store.accounts().filter(a=>a.connected || a.kind==='demo').map(a=>this.connect(a.id,false)));
     if(this.stopping)return;
-    this.knowledgeRunner.wake();
+    this.knowledgeRunner.wake();this.talkReports.wake();
     this.timer=setInterval(()=>{void this.healthcheck();},ACCOUNT_CHECK_INTERVAL_MS);this.timer.unref();
   }
   async addAccount(input) {
@@ -240,6 +246,11 @@ export class Hub {
       qr:url=>{if(this.runtime.get(id)===r) {void QRCode.toDataURL(url,{width:240,margin:2}).then(image=>{if(this.runtime.get(id)===r)r.qr=image;}).catch(()=>{if(this.runtime.get(id)===r){r.status='error';r.error='qr_render_failed';}});}},
       pin:pin=>{if(this.runtime.get(id)===r) r.pin=pin;},
       fault:error=>{if(this.runtime.get(id)===r){const resume=r.status==='connected'||r.status==='connecting';recordMonitorCoverage(this.store,id,'offline','connection_lost');this.cancelHealth(r);r.status='error';r.error=error;if(r.accountHealth)r.accountHealth.status='unavailable';r.driver?.stop();if(resume)this.retryConnect(id,r,error);}},
+      talkSamples:(rows,revision)=>{
+        // 只接收目前這條連線已完成游標確認的樣本，不把診斷寫入納入收訊 ACK。
+        if(this.runtime.get(id)!==r||this.stopping||r.status!=='connected'||revision!==r.monitorRevision)return;
+        quietly(()=>saveTalkSamples(this.store,id,rows));quietly(()=>observeAcceptance(this,id,rows));
+      },
       talkProgress:(value,revision)=>{
         if(this.runtime.get(id)!==r||this.stopping||revision!==r.monitorRevision||r.status!=='connected')return;
         const round=recordTalkProgress(r,value);
@@ -305,7 +316,7 @@ export class Hub {
     if(forget) this.store.deleteSecrets(id);
     this.store.audit('local-admin',forget?'account.forget':'account.disconnect',id,null,'ok');
   }
-  remove(id) {this.disconnect(id,true);const walCleared=this.store.removeAccount(id);this.runtime.delete(id);return walCleared;}
+  remove(id) {this.disconnect(id,true);const walCleared=this.store.removeAccount(id);this.runtime.delete(id);this.talkReports.wake();return walCleared;}
   capture(id,chat,message){return capture(this.store,this.vault,id,chat,message);}
   async monitor(id,enabled,{expectedRevision,restore=false}={}){
     const account=this.record(id);
@@ -344,18 +355,23 @@ export class Hub {
     catch(error){if(!restore&&!this.stopping&&this.runtime.get(id)===r&&r?.status==='connected'&&this.store.setting(`monitorRevision:${id}`,0)===revision){this.store.setSetting(`monitor:${id}`,false);recordMonitorCoverage(this.store,id,'off','monitor_start_failed');}throw error;}
     finally{if(this.monitorQueues.get(id)===job)this.monitorQueues.delete(id);}
     if(this.store.setting(`monitorRevision:${id}`,0)===revision)this.scheduleDiscovery(id,true);
-    this.store.audit('local-admin','monitor.toggle',id,null,enabled?'enabled':'disabled');
+    this.store.audit('local-admin','monitor.toggle',id,null,enabled?'enabled':'disabled');this.talkReports.wake();
     return monitorStatus(this.store,id,r?.monitorStreams,r?.status??'disconnected');
   }
+  talkLatency(id,chatId,options){return talkLatency(this.store,id,chatId,options);}
+  talkAcceptance(id,chatId,input){return talkAcceptance(this,id,chatId,input);}
   talkQuality(id){
     this.record(id);
     return {...talkQuality(this.store,id),unconfirmedMs:unconfirmedDuration(this.store,id),
       consecutiveFailures:this.runtime.get(id)?.talkDiagnostics?.consecutiveFailures??0};
   }
   async talkReconcile(actor,id,chatId,input){
-    const result=await reconcileTalk(this,actor,id,chatId,input);
+    const result=await (input?.action==='inspect'?inspectTalk(this,actor,id,chatId,input):reconcileTalk(this,actor,id,chatId,input));
     quietly(()=>recordTalkCheck(this.store,id,result));
     return result;
+  }
+  inspectScheduled(id,chatId,active){
+    return inspectTalk(this,adminActor,id,chatId,{action:'inspect',confirmed:true,limit:100},{automatic:true,active});
   }
   async probeTalk(id,input,signal){
     const {lastAttemptAt}=z.object({lastAttemptAt:z.string().datetime()}).strict().parse(input);
@@ -533,7 +549,7 @@ export class Hub {
       r?.awaitingCoverage?.add(chatId);
       if(account.kind==='demo'&&r?.status==='connected')quietly(()=>markRoomCoverage(this.store,id,r.awaitingCoverage));
     }
-    this.store.audit('local-admin','chat.designate',id,chatId,enabled?'enabled':'disabled');this.refreshReceiver(id);
+    this.store.audit('local-admin','chat.designate',id,chatId,enabled?'enabled':'disabled');this.refreshReceiver(id);this.talkReports.wake();
   }
   archivePreview(id,chatId) {this.record(id);const chat=this.store.chat(id,chatId);if(!chat)fail(404,'chat_not_found','Refresh the chat list and try again.');return {accountId:id,chatId,name:chat.name,...this.store.archived(id,chatId)};}
   // The previewed sequence bounds the deletion, so a message that arrives after the preview is never deleted unseen.
@@ -832,11 +848,11 @@ export class Hub {
   async drain() {
     if(this.draining)return this.draining;
     for(const [id] of this.runtime)recordMonitorCoverage(this.store,id,'offline','service_shutdown');
-    this.stopping=true;this.knowledgeRunner.close();clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values())this.cancelHealth(r);
+    this.stopping=true;this.knowledgeRunner.close();this.talkReports.close();clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values())this.cancelHealth(r);
     this.draining=(async()=>{
       await Promise.all([this.worker.drain(),Promise.allSettled([...this.queues.values()].map(q=>q.tail)),Promise.allSettled([...this.monitorQueues.values()]),Promise.allSettled([this.retentionJob])]);
       for(const r of this.runtime.values())r.driver?.stop();
     })();return this.draining;
   }
-  close() {for(const [id] of this.runtime)recordMonitorCoverage(this.store,id,'offline','service_shutdown');this.stopping=true;this.knowledgeRunner.close();clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values()){this.cancelHealth(r);r.driver?.stop();}this.worker.close();}
+  close() {for(const [id] of this.runtime)recordMonitorCoverage(this.store,id,'offline','service_shutdown');this.stopping=true;this.knowledgeRunner.close();this.talkReports.close();clearInterval(this.timer);clearInterval(this.retentionTimer);for(const r of this.runtime.values()){this.cancelHealth(r);r.driver?.stop();}this.worker.close();}
 }

@@ -79,9 +79,10 @@ async function handle(request){
         case 'check':result=await driver.check();break;
         case 'discover':result=await driver.discover();break;
         case 'read':result=await driver.read(params.chat,params.limit,params.cursor);break;
+        case 'recent_talk_ids':
         case 'recent_talk':{
           if(sessions.get(driver)!==params.session)throw new HubError(409,'account_disconnected','The account session changed.');
-          result=await driver.recentTalk(params.chat,params.limit);
+          result=method==='recent_talk_ids'?await driver.recentTalkIds(params.chat,params.limit):await driver.recentTalk(params.chat,params.limit);
           // RPC 完成時再確認一次，避免重連競態把舊 session 的頁面交給新連線。
           if(drivers.get(accountId)!==driver||sessions.get(driver)!==params.session)throw new HubError(409,'account_disconnected','The account session changed.');
           if(!Array.isArray(result))throw new HubError(502,'protocol_mismatch','LINE returned an unexpected history response.');
@@ -98,13 +99,13 @@ async function handle(request){
           if(params.reset)for(const key of Object.keys(driver.storage.getAll()))if(key.startsWith('monitor.'))await driver.storage.delete(key);
           if(closing)throw new HubError(503,'service_stopping','The LINE worker is draining.');
           const notify=(event,value)=>emit({type:'event',accountId,event,value,monitorRevision:params.monitorRevision});
-          const monitor=new LiveMonitor(driver,notify,async(chatId,message)=>{
-            const ackId=randomUUID();await new Promise((resolve,reject)=>{
+          const monitor=new LiveMonitor(driver,notify,async(chatId,message,timing)=>{
+            const ackId=randomUUID();return new Promise((resolve,reject)=>{
               const timer=setTimeout(()=>{writes.delete(ackId);reject(new Error('capture_failed'));},10000);
-              writes.set(ackId,{resolve:()=>{clearTimeout(timer);resolve();},reject:()=>{clearTimeout(timer);reject(new Error('capture_failed'));}});
-              emit({type:'capture',id:ackId,accountId,chatId,message});
+              writes.set(ackId,{resolve:receipt=>{clearTimeout(timer);resolve(receipt);},reject:()=>{clearTimeout(timer);reject(new Error('capture_failed'));}});
+              emit({type:'capture',id:ackId,accountId,chatId,message,...(timing?{pollStartedAt:timing.pollStartedAt,monitorRevision:params.monitorRevision}:{})});
             });
-          },{onTalkProgress:value=>notify('talk_progress',value),refreshIntervalMs:params.refreshIntervalMs,diagnostics:process.env.LINE_BRIDGE_MONITOR_DIAGNOSTICS==='1'});monitor.monitorRevision=params.monitorRevision;monitor.update(params.chats ?? []);monitors.set(accountId,monitor);result={ok:true};break;
+          },{onTalkSamples:rows=>notify('talk_samples',rows),onTalkProgress:value=>notify('talk_progress',value),refreshIntervalMs:params.refreshIntervalMs,diagnostics:process.env.LINE_BRIDGE_MONITOR_DIAGNOSTICS==='1'});monitor.monitorRevision=params.monitorRevision;monitor.update(params.chats ?? []);monitors.set(accountId,monitor);result={ok:true};break;
         }
         case 'monitor_talk_probe':{
           const monitor=monitors.get(accountId);
@@ -122,7 +123,7 @@ async function handle(request){
     // before its replacement starts. Different accounts also remain independent.
     if(controlMethods.has(method))await control(accountId,operation);else await operation();
     result=await result;
-    emit({type:'result',id,result},method==='recent_talk');
+    emit({type:'result',id,result},method==='recent_talk'||method==='recent_talk_ids');
   }catch(error){
     const checked=method==='check'?accountCheckError(error):error,safe=publicError(checked);
     emit({type:'result',id,error:{status:safe.status,code:safe.code,message:safe.message,rejected_send:error instanceof SendRejectedError,...(method==='check'?{accountDiagnostic:checked.accountDiagnostic}:{})}});
@@ -144,7 +145,7 @@ async function shutdown(){
 input.on('line',line=>{
   if(line.length>2_000_000){process.exit(2);return;}
   try{const message=JSON.parse(line,(_,v)=>v&&typeof v==='object'&&'$bigint'in v?BigInt(v.$bigint):v);
-    if(['storage_ack','capture_ack','authorize_send_ack'].includes(message.type)){const pending=writes.get(message.id);writes.delete(message.id);message.ok?pending?.resolve():pending?.reject();}
+    if(['storage_ack','capture_ack','authorize_send_ack'].includes(message.type)){const pending=writes.get(message.id);writes.delete(message.id);message.ok?pending?.resolve(message.receipt):pending?.reject();}
     else if(message.type==='shutdown')void shutdown();
     else {const job=handle(message);jobs.add(job);void job.finally(()=>jobs.delete(job));}
   }catch{process.exit(2);}

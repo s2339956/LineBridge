@@ -4,6 +4,8 @@ import {mkdtemp,realpath,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {talkLatency,saveTalkSamples} from '../server/talk-latency.mjs';
+import {initializeTalkReports,TalkReports} from '../server/talk-reports.mjs';
 import {Store} from '../server/store.mjs';
 import {Vault} from '../server/vault.mjs';
 import {captureInTransaction} from '../server/inbox.mjs';
@@ -45,7 +47,7 @@ test('舊版 Talk 證據、閉合長輪、統計及加密封存可跨重開與�
   t.after(async()=>{if(store?.db.isOpen)store.close();await rm(root,{recursive:true,force:true});});
   const base=Date.now()-600000,at=seconds=>new Date(base+seconds*1000).toISOString();
   const vault=await Vault.open(data),legacy=seedLegacy(path,vault,at);
-  store=new Store(path);
+  store=new Store(path);initializeTalkReports(store.db);
   assert.deepEqual(legacyRows(store.db),legacy.rows);
   initializeSearch(store,vault);
   store.setSetting(`monitor:${id}`,true);
@@ -62,7 +64,25 @@ test('舊版 Talk 證據、閉合長輪、統計及加密封存可跨重開與�
   ];
   assert.deepEqual(history(),expected);
   const message={id:'new',text:'synthetic private supplement',timestamp:at(300)};
-  assert.ok(store.transaction(()=>captureInTransaction(store,vault,id,chat,message)));
+  const sequence=store.transaction(()=>captureInTransaction(store,vault,id,chat,message));
+  const original=Date.parse(store.db.prepare('SELECT at FROM messages WHERE seq=?').get(sequence).at);
+  const timing={sequence,pollStartedAt:original-110000,receivedAt:original-100,decryptStartedAt:original-99,decryptMs:12,
+    ipcMs:1,storeMs:1,storedAt:original,checkpointMs:0,ackedAt:original};
+  saveTalkSamples(store,id,[timing]);
+  const oldLatency=talkLatency(store,id,chat);
+  assert.equal(oldLatency.items[0].stages.receivedAt,original-100);
+  assert.equal(oldLatency.items[1].stages,null);
+  // 首次升級無排程。用同一把合成金鑰完成一次日報，還原後應仍能判斷本期已跑過。
+  store.connect(id,true);store.setSetting('monitorRevision:'+id,1);store.setSetting('monitorRoomsSince:'+id,{[chat]:at(140)});
+  const makeReports=()=>new TalkReports({store,vault,runtime:new Map([[id,{status:'connected',profile:{mid:'self'},driver:{ready:true},monitorRevision:1}]]),
+    inspectScheduled:async()=>({action:'inspect',upstreamTotal:2,matched:2,missing:0,localOnly:0,duplicates:0,eligibleBackfill:0,
+      latency:{count:2,medianMs:10,maxMs:20,over30s:0}})},{id:'local-admin',admin:true});
+  const reports=makeReports();
+  assert.equal(reports.request(id,chat,{action:'list'}).frequency,'off');
+  reports.request(id,chat,{action:'configure',frequency:'daily',confirmed:true,revision:0});
+  await reports.tick();reports.close();
+  const firstReport=reports.request(id,chat,{action:'list'});
+  assert.equal(firstReport.reports[0].status,'ok');
   recordTalkRound(store,id,{outcome:'idle',totalMs:110000});
   recordTalkRound(store,id,{outcome:'success',totalMs:110000,captureMs:7});
   recordTalkCheck(store,id,{action:'preview',missing:1});
@@ -72,10 +92,14 @@ test('舊版 Talk 證據、閉合長輪、統計及加密封存可跨重開與�
   store.close();
 
   async function checkSnapshot(dir){
-    store=new Store(join(dir,'bridge.sqlite'));
+    store=new Store(join(dir,'bridge.sqlite'));initializeTalkReports(store.db);
     assert.deepEqual(legacyRows(store.db),legacy.rows);
     assert.deepEqual(history(),expected);
     assert.deepEqual(talkQuality(store,id),quality);
+    assert.deepEqual(talkLatency(store,id,chat),oldLatency);
+    const resumed=makeReports();
+    assert.deepEqual(resumed.request(id,chat,{action:'list'}),firstReport);
+    assert.equal(await resumed.tick(),false);resumed.close();
     assert.equal(store.db.prepare("SELECT cipher FROM messages WHERE message_id='old'").get().cipher,legacy.cipher);
     const result=searchArchive(store,await Vault.open(dir),{query:'synthetic private',limit:10},[id]);
     assert.deepEqual(result.results.map(row=>row.message.id),['new','old']);
@@ -93,7 +117,7 @@ test('舊版 Talk 證據、閉合長輪、統計及加密封存可跨重開與�
   recordTalkRound(store,id,{outcome:'idle',totalMs:9});
   store.removeAccount(id);
   assert.equal(talkQuality(store,id).rounds,0);
-  for(const table of ['coverage_history','talk_quality','messages','message_search']){
+  for(const table of ['coverage_history','talk_quality','talk_report_runs','talk_report_settings','talk_latency','messages','message_search']){
     assert.equal(store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n,0,table);
   }
 });

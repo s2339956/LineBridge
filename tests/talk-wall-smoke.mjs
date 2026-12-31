@@ -51,5 +51,8 @@ test('實際經過 95 秒並使用真正的子程序傳輸，合成指定房收�
  assert.equal(result.intervals[0].state,'recovered');assert.equal(store.archived(a.id,room).messages,1);
  assert.equal(Number((await storage.get('monitor.talk')).revision),6);assert.equal(hub.worker.child,child);
  assert.equal(talk().health,'healthy');assert.equal(store.db.prepare('SELECT count(*) n FROM sends').get().n,0);
+ const {items}=hub.talkLatency(a.id,room);
+ assert.equal(items.length,1);assert.ok(items[0].stages.receivedAt-items[0].stages.pollStartedAt>=95000-100);
+ assert.ok(items[0].stages.ackedAt>=items[0].stages.storedAt);
  console.log('95s',talk().health,result.intervals[0].state,'captured=1, same worker, sends=0');
 });

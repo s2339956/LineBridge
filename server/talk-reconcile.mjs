@@ -17,7 +17,7 @@ function input(value){
   fail(400,'invalid_input','Invalid Talk reconciliation request.');
 }
 
-function state(hub,id,chatId,changed=false){
+function state(hub,id,chatId,changed=false,method='recentTalk'){
   const {store}=hub,account=store.account(id),chat=store.chat(id,chatId),runtime=hub.runtime?.get(id);
   const coverage=store.setting(`monitorRoomsSince:${id}`,null),coverageSince=coverage&&typeof coverage==='object'&&!Array.isArray(coverage)?coverage[chatId]:null;
   const coverageTime=typeof coverageSince==='string'?Date.parse(coverageSince):NaN;
@@ -27,7 +27,7 @@ function state(hub,id,chatId,changed=false){
     store.setting(`monitor:${id}`,false)!==true||!Number.isFinite(coverageTime)||new Date(coverageTime).toISOString()!==coverageSince||coverageTime>Date.now()||
     !Number.isSafeInteger(monitorRevision)||monitorRevision<0||!Number.isSafeInteger(scopeRevision)||scopeRevision<0||
     !Number.isInteger(storedRetention)||storedRetention<0||storedRetention>MAX_RETENTION_DAYS||runtime?.status!=='connected'||
-    !driver?.ready||typeof driver.recentTalk!=='function'||runtime.monitorRevision!==monitorRevision||typeof mid!=='string'||!mid||mid.length>150)unavailable(changed);
+    !driver?.ready||typeof driver[method]!=='function'||runtime.monitorRevision!==monitorRevision||typeof mid!=='string'||!mid||mid.length>150)unavailable(changed);
   const retention=storedRetention,cutoff=retentionCutoff(retention);
   if(retention>0&&!cutoff)unavailable(changed);
   // 保留天數可能先縮短再改回；舊預覽仍須失效。
@@ -89,6 +89,97 @@ async function recent(current,limit){
   let messages;try{messages=await current.driver.recentTalk(current.chat,limit);}catch{failed();}
   if(!Array.isArray(messages)||messages.length>limit)failed();return messages;
 }
+
+function inspectInput(value){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.getPrototypeOf(value)!==Object.prototype)fail(400,'invalid_input','Invalid Talk reconciliation request.');
+  const keys=Object.keys(value).sort();
+  if(value.action==='inspect'&&value.confirmed===true&&(keys.join(',')==='action,confirmed'||keys.join(',')==='action,confirmed,limit')&&
+    (value.limit===undefined||Number.isInteger(value.limit)&&value.limit>=1&&value.limit<=100))return {limit:value.limit??100};
+  fail(400,'invalid_input','Invalid Talk reconciliation request.');
+}
+
+function inspectOptions(value){
+  if(value===undefined)return {automatic:false,active:null};
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.getPrototypeOf(value)!==Object.prototype||
+    Object.keys(value).sort().join(',')!=='active,automatic'||value.automatic!==true||typeof value.active!=='function')
+    fail(400,'invalid_input','Invalid Talk reconciliation request.');
+  return value;
+}
+
+function active(options){try{return options.automatic!==true||options.active()===true;}catch{return false;}}
+function strictTime(value){
+  if(typeof value!=='string')return null;
+  const ms=Date.parse(value);return Number.isFinite(ms)&&new Date(ms).toISOString()===value?ms:null;
+}
+function inspectPage(messages,limit){
+  if(!Array.isArray(messages)||messages.length>limit)failed();
+  for(const message of messages){
+    if(!message||Object.getPrototypeOf(message)!==Object.prototype)failed();
+    const keys=Object.keys(message).sort().join(',');
+    if(!['id,timestamp','encrypted,id,timestamp'].includes(keys)||typeof message.id!=='string'||!message.id||message.id.length>150||
+      message.timestamp!==null&&strictTime(message.timestamp)===null||Object.hasOwn(message,'encrypted')&&typeof message.encrypted!=='boolean')failed();
+  }
+  return messages;
+}
+function percentile(values,rank){return values.length?values[Math.ceil(values.length*rank)-1]:null;}
+function median(values){
+  if(!values.length)return null;
+  const middle=Math.floor(values.length/2);return values.length%2?values[middle]:(values[middle-1]+values[middle])/2;
+}
+function inspectAnalysis(store,id,chatId,messages,limit,policy,now){
+  const unique=new Map();let duplicates=0;
+  for(const message of messages){if(unique.has(message.id))duplicates++;else unique.set(message.id,message);}
+  const find=store.db.prepare('SELECT at,message_time FROM messages WHERE account_id=? AND chat_id=? AND message_id=?');
+  const tombstone=store.db.prepare('SELECT 1 AS found FROM archive_tombstones WHERE account_id=? AND chat_id=? AND message_id=?');
+  const coverage=Date.parse(policy.coverageSince),cutoff=policy.cutoff?Date.parse(policy.cutoff):null,times=[],delays=[];
+  let matched=0,matchedInRange=0,missing=0,beforeStart=0,deleted=0,expired=0,invalidTime=0,eligibleBackfill=0,blockedBackfill=0,negative=0;
+  for(const [messageId,message] of unique){
+    const time=strictTime(message.timestamp),valid=time!==null&&time<=now;
+    if(valid)times.push(time);else invalidTime++;
+    const before=valid&&time<coverage,isExpired=valid&&cutoff!==null&&time<cutoff,isDeleted=!!tombstone.get(id,chatId,messageId),local=find.get(id,chatId,messageId);
+    if(before)beforeStart++;if(isExpired)expired++;if(isDeleted)deleted++;
+    if(local){
+      matched++;
+      const archived=strictTime(local.at);
+      if(valid&&archived!==null){const delay=archived-time;if(delay<0)negative++;else delays.push(delay);}
+    }else{
+      missing++;
+      if(valid&&!before&&!isExpired&&!isDeleted)eligibleBackfill++;else blockedBackfill++;
+    }
+  }
+  times.sort((a,b)=>a-b);delays.sort((a,b)=>a-b);
+  let localTotal=null,localOnly=null,localDuplicates=0;
+  if(times.length){
+    for(const messageId of unique.keys()){
+      const local=find.get(id,chatId,messageId);
+      if(local&&Number.isSafeInteger(local.message_time)&&local.message_time>=times[0]&&local.message_time<=times.at(-1))matchedInRange++;
+    }
+    const counts=store.db.prepare(`SELECT COUNT(*) AS total,COUNT(DISTINCT message_id) AS unique_ids FROM messages
+      WHERE account_id=? AND chat_id=? AND message_time>=? AND message_time<=?`).get(id,chatId,times[0],times.at(-1));
+    localTotal=counts.total;localDuplicates=counts.total-counts.unique_ids;localOnly=counts.unique_ids-matchedInRange;
+  }
+  return {action:'inspect',partial:true,limit,upstreamTotal:messages.length,uniqueUpstream:unique.size,localTotal,matched,missing,localOnly,
+    duplicates,localDuplicates,beforeStart,deleted,expired,invalidTime,eligibleBackfill,blockedBackfill,
+    from:times.length?new Date(times[0]).toISOString():null,to:times.length?new Date(times.at(-1)).toISOString():null,checkedAt:new Date(now).toISOString(),
+    latency:{count:delays.length,minMs:delays[0]??null,medianMs:median(delays),p95Ms:percentile(delays,.95),maxMs:delays.at(-1)??null,negative,
+      over5s:delays.filter(value=>value>5000).length,over30s:delays.filter(value=>value>30000).length,over75s:delays.filter(value=>value>75000).length}};
+}
+
+async function inspect(hub,id,chatId,limit,options){
+  const before=state(hub,id,chatId,false,'recentTalkIds');
+  if(!active(options))unavailable(true);
+  let messages;try{messages=inspectPage(await before.driver.recentTalkIds(before.chat,limit),limit);}catch{failed();}
+  if(!active(options))unavailable(true);
+  let current,result;
+  hub.store.withoutWaiting(()=>{
+    hub.store.db.exec('BEGIN');
+    try{
+      current=state(hub,id,chatId,true,'recentTalkIds');if(!sameBinding(current,binding(before)))unavailable(true);
+      result=inspectAnalysis(hub.store,id,chatId,messages,limit,current,Date.now());
+    }finally{hub.store.db.exec('ROLLBACK');}
+  });
+  return result;
+}
 function result(action,limit,checked,policy,inserted=0){
   return {action,limit,checked:checked.checked,matched:checked.matched,missing:checked.missing,excluded:checked.excluded,since:policy.since,partial:true,inserted};
 }
@@ -135,5 +226,13 @@ export async function reconcileTalk(hub,actor,id,chatId,value){
   if(typeof id!=='string'||!id||id.length>150||typeof chatId!=='string'||!chatId||chatId.length>150)fail(400,'invalid_input','Invalid Talk reconciliation request.');
   const request=input(value),record=request.action==='apply'?consume(hub,request.previewId):null;
   try{return await hub.serialized(id,()=>request.action==='preview'?preview(hub,actor,id,chatId,request.limit):apply(hub,actor,id,chatId,record));}
+  catch(error){if(error instanceof HubError&&fixed.has(error.code))throw error;failed();}
+}
+
+export async function inspectTalk(hub,actor,id,chatId,value,automatic){
+  if(!actor||Object.hasOwn(actor,'admin')!==true||actor.admin!==true)fail(403,'scope_denied','Only the local administrator may inspect Talk history.');
+  if(typeof id!=='string'||!id||id.length>150||typeof chatId!=='string'||!chatId||chatId.length>150)fail(400,'invalid_input','Invalid Talk reconciliation request.');
+  const {limit}=inspectInput(value),options=inspectOptions(automatic);
+  try{return await hub.serialized(id,()=>inspect(hub,id,chatId,limit,options));}
   catch(error){if(error instanceof HubError&&fixed.has(error.code))throw error;failed();}
 }

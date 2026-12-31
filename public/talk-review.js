@@ -1,3 +1,5 @@
+import {createIntegrity} from './talk-integrity.js';
+import {createDelivery} from './talk-delivery.js';
 import {chatName} from './names.js';
 import {errorText} from './locale.js';
 
@@ -26,8 +28,9 @@ function resultMarkup(data,apply){
 }
 
 export function createTalkReview({root,api,action,escape}){
-  let scope,session,expiry;
+  let scope,session,expiry,integrity,delivery;
   function deactivate(){
+    integrity?.deactivate();delivery?.deactivate();
     clearTimeout(expiry);scope=session=null;root.innerHTML='';
   }
   function render(account){
@@ -43,15 +46,19 @@ export function createTalkReview({root,api,action,escape}){
       <div class="talk-body">
         <div class="talk-row"><strong>近 30 天收訊品質（UTC 日曆日）</strong><button type="button" class="btn sm" id="talk-refresh">更新統計</button></div>
         <div id="talk-quality" role="status">正在讀取本機統計…</div>
-        <strong>單一聊天室對帳</strong>
-        <p id="talk-hint">${account.kind==='demo'?'只使用沙盒資料。':'預覽與補存時會各向 LINE 讀取一次。'}每次只核對最近一頁，最多 100 則。結果無法證明沒有漏收。補存只寫入本機封存，不會解除漏收警示。</p>
+        <strong>選擇一對一或群組聊天室</strong>
+        <p id="talk-hint">下方「預覽對帳」僅計算可補存範圍。歷史 ID 比對請先選房，再使用獨立選項。${account.kind==='demo'?'只使用沙盒資料。':'預覽與補存時會各向 LINE 讀取一次。'}每次只核對最近一頁，最多 100 則。結果無法證明沒有漏收。補存只寫入本機封存，不會解除漏收警示。</p>
         <div class="talk-row"><select id="talk-room" aria-label="選擇 Talk 聊天室" aria-describedby="talk-hint" disabled><option value="">${online?'正在載入聊天室…':'請先連線並開啟監聽'}</option></select>
           <button type="button" class="btn sm" id="talk-preview" disabled>預覽對帳</button></div>
         <div id="talk-result" role="status"></div>
         <div class="talk-row" id="talk-confirmation" hidden><label><input type="checkbox" id="talk-confirm">我已核對聊天室與筆數，同意重新讀取並補存</label>
           <button type="button" id="talk-apply" class="btn sm primary" disabled>確認補存</button></div>
+        <div id="talk-integrity" hidden></div>
+        <div id="talk-delivery"></div>
       </div></details>`;
     const el=name=>root.querySelector('#talk-'+name);
+    integrity=el('integrity')&&createIntegrity({root:el('integrity'),api,action,escape});
+    delivery=el('delivery')&&createDelivery({root:el('delivery'),api,action});
     const room=el('room'),preview=el('preview'),confirm=el('confirm'),apply=el('apply'),result=el('result'),confirmation=el('confirmation');
     const quality=el('quality'),refresh=el('refresh'),summary=el('summary');
     let eligible=[],revision=0,pending,qualityRequest=0;
@@ -67,7 +74,7 @@ export function createTalkReview({root,api,action,escape}){
       }finally{if(request===qualityRequest)refresh.disabled=false;}
     }
     async function loadRooms(){
-      if(!online)return;
+      if(!m?.enabled)return;
       try{
         const chats=await api(base+'/chats');
         if(session!==current)return;
@@ -85,7 +92,7 @@ export function createTalkReview({root,api,action,escape}){
     }
     function selected(){return eligible.some(c=>c.id===room.value);}
     function reconcile(write){
-      if(session!==current||!selected()||preview.disabled)return;
+      if(session!==current||!online||!selected()||preview.disabled)return;
       if(write&&(!pending||!confirm.checked||pending.chat!==room.value))return;
       if(write&&pending.until<=Date.now())return expire();
       const chat=room.value,attempt=++revision;
@@ -117,7 +124,12 @@ export function createTalkReview({root,api,action,escape}){
       });
     }
     refresh.addEventListener('click',loadQuality);
-    room.addEventListener('change',()=>{revision++;clearConfirmation();result.innerHTML='';preview.disabled=!selected();});
+    room.addEventListener('change',()=>{
+      revision++;clearConfirmation();result.innerHTML='';preview.disabled=!online||!selected();
+      const chatId=selected()?room.value:'';
+      delivery?.select(account.id,chatId,online);
+      if(integrity)void action(()=>integrity.select(account.id,chatId,online));
+    });
     preview.addEventListener('click',()=>reconcile(false));
     confirm.addEventListener('change',()=>{apply.disabled=!pending||!confirm.checked;});
     apply.addEventListener('click',()=>reconcile(true));

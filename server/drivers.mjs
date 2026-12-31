@@ -39,8 +39,37 @@ export function normalizeMessage(raw, extra={}) {
 }
 
 function validateRecentTalk(chat,limit) {
-  if(!chat||typeof chat.id!=='string'||!chat.id||!['direct','group'].includes(chat.kind))fail(400,'invalid_input','Recent Talk history requires one direct or group chat.');
+  if(!chat||!validRecentId(chat.id)||!['direct','group'].includes(chat.kind))fail(400,'invalid_input','Recent Talk history requires one direct or group chat.');
   if(!Number.isInteger(limit)||limit<1||limit>100)fail(400,'invalid_input','Recent Talk history limit must be an integer from 1 to 100.');
+}
+
+function validRecentId(value){return typeof value==='string'&&/^[A-Za-z0-9_-]{1,150}$/.test(value);}
+
+function recentTimestamp(raw){
+  let numeric;try{numeric=Number(raw.createdTime??raw.timestamp);}catch{return null;}
+  return Number.isFinite(numeric)&&numeric>0&&numeric<8640000000000000?new Date(numeric).toISOString():null;
+}
+
+async function withRecentTalkPage(driver,chat,limit,consume){
+  validateRecentTalk(chat,limit);
+  const owner=driver.client.profile?.mid;
+  if(!validRecentId(owner))fail(502,'protocol_mismatch','LINE account identity is unavailable.');
+  const deadline=AbortSignal.any([driver.abort.signal,AbortSignal.timeout(15000)]);
+  const aborted=new Promise((_,reject)=>deadline.aborted?reject(deadline.reason):deadline.addEventListener('abort',()=>reject(deadline.reason),{once:true}));
+  return driver.monitorRequest(deadline,async()=>{
+    const response=await Promise.race([driver.client.request.request([[11,2,chat.id],[8,3,limit]],'getRecentMessagesV2',4,false,'/S4'),aborted]);
+    deadline.throwIfAborted();
+    if(!Array.isArray(response)||response.length>limit||response.length>100)fail(502,'protocol_mismatch','LINE returned an unexpected history response.');
+    const page=response.map(item=>driver.client.thrift.rename_thrift('Message',item));
+    // 整頁信封必須先通過房間與型別核對，之後才可解密或回傳任何資料。
+    const belongs=raw=>{
+      if(!raw||!validRecentId(raw.id)||!validRecentId(raw.from)||!validRecentId(raw.to))return false;
+      const type=raw.toType,typeMatches=type==null||(chat.kind==='direct'?[0,'0','USER']:[1,'1','ROOM',2,'2','GROUP']).includes(type);
+      return typeMatches&&(chat.kind==='direct'?(raw.from===owner&&raw.to===chat.id||raw.from===chat.id&&raw.to===owner):raw.to===chat.id&&raw.from!==chat.id);
+    };
+    if(page.some(raw=>!belongs(raw)))fail(502,'protocol_mismatch','LINE returned history outside the requested chat.');
+    return consume(page,deadline,aborted);
+  });
 }
 
 export function squareMessages(response) {
@@ -206,24 +235,11 @@ export class LineDriver {
     }
     return {messages:await this.resolveMessageNames(chat,messages.sort((a,b)=>String(a.timestamp).localeCompare(String(b.timestamp)))),cursor:null,coverage:'Recent messages returned by LINE; full historical sync is not supported.'};
   }
+  async recentTalkIds(chat,limit) {
+    return withRecentTalkPage(this,chat,limit,page=>page.map(raw=>({id:raw.id,timestamp:recentTimestamp(raw)})));
+  }
   async recentTalk(chat,limit) {
-    validateRecentTalk(chat,limit);
-    const owner=this.client.profile?.mid;
-    if(typeof owner!=='string'||!owner)fail(502,'protocol_mismatch','LINE account identity is unavailable.');
-    const deadline=AbortSignal.any([this.abort.signal,AbortSignal.timeout(15000)]);
-    const aborted=new Promise((_,reject)=>deadline.aborted?reject(deadline.reason):deadline.addEventListener('abort',()=>reject(deadline.reason),{once:true}));
-    return this.monitorRequest(deadline,async()=>{
-      const response=await Promise.race([this.client.request.request([[11,2,chat.id],[8,3,limit]],'getRecentMessagesV2',4,false,'/S4'),aborted]);
-      deadline.throwIfAborted();
-      if(!Array.isArray(response)||response.length>limit||response.length>100)fail(502,'protocol_mismatch','LINE returned an unexpected history response.');
-      const page=response.map(item=>this.client.thrift.rename_thrift('Message',item));
-      // 安全限制：整頁先核對原始路由，任何錯房資料都不得進入解密或部分回傳。
-      const belongs=raw=>{
-        if(!raw||typeof raw.from!=='string'||!raw.from||typeof raw.to!=='string')return false;
-        const type=raw.toType,typeMatches=type==null||(chat.kind==='direct'?[0,'0','USER']:[1,'1','ROOM',2,'2','GROUP']).includes(type);
-        return typeMatches&&(chat.kind==='direct'?(raw.from===owner&&raw.to===chat.id||raw.from===chat.id&&raw.to===owner):raw.to===chat.id&&raw.from!==chat.id);
-      };
-      if(page.some(raw=>!belongs(raw)))fail(502,'protocol_mismatch','LINE returned history outside the requested chat.');
+    return withRecentTalkPage(this,chat,limit,async(page,deadline,aborted)=>{
       const messages=[];
       for(const raw of page){
         try{
@@ -351,6 +367,7 @@ export class DemoDriver {
   async check() { return {displayName:'Sample account',mid:'synthetic'}; }
   async discover() { return {chats:this.rooms,warnings:[]}; }
   async read(chat,limit) { return {messages:(this.messages.get(chat.id) ?? []).slice(-limit),cursor:null,coverage:'Synthetic sandbox data. No LINE network calls.'}; }
+  async recentTalkIds(chat,limit) {validateRecentTalk(chat,limit);return (this.messages.get(chat.id)??[]).slice(-limit).map(({id,timestamp})=>({id,timestamp:timestamp??null}));}
   async recentTalk(chat,limit) {validateRecentTalk(chat,limit);return (this.messages.get(chat.id) ?? []).slice(-limit);}
   async send(chat,text) {
     const message={id:`demo-${randomUUID()}`,senderId:'synthetic',text,timestamp:new Date().toISOString(),contentType:'NONE'};

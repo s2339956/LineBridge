@@ -153,6 +153,14 @@ try{
   const preview=await call(reviewBase+'/chats/demo-group/talk-reconcile','POST',{action:'preview',limit:1});
   assert.equal(preview.checked,1);assert.equal(preview.matched,1);assert.equal(preview.inserted,0);
   assert.equal((await call(reviewBase+'/talk-quality')).checks,1);
+  // 歷史核對獨立於補存，並且舊資料沒有量測過的階段不能虛構數字。
+  const tools=reviewBase+'/chats/demo-group/talk-';
+  const comparison=await call(tools+'reconcile','POST',{action:'inspect',confirmed:true,limit:1});
+  assert.equal(comparison.matched,1);assert.equal(comparison.missing,0);
+  assert.equal(comparison.previewId,undefined);
+  assert.equal((await call(tools+'latency')).items[0].stages,null);
+  assert.equal((await call(tools+'reports','POST',{action:'list'})).frequency,'off');
+  assert.equal((await call(tools+'acceptance','POST',{action:'status'})).state,'inactive');
   const knowledgeRoom={accountId:account.id,chatId:'demo-group'},knowledgeWindow={period:'day',date:sent.timestamp.slice(0,10),offset:'+00:00'};
   const knowledge=(action,fields={})=>json(['knowledge','--request-stdin'],{credentials,input:JSON.stringify({action,...knowledgeRoom,...fields})});
   const settings=await call('/knowledge','POST',{action:'settings',...knowledgeRoom});

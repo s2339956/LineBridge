@@ -16,7 +16,7 @@ test('npm archive contains only the portable application and no desktop, private
   assert.equal(JSON.parse(readFileSync('package.json','utf8')).license,'MIT');
   assert.ok(pack.files.some(file=>file.path==='LICENSE'));
   assert.throws(()=>validateArchive(pack.files.filter(file=>file.path!=='LICENSE')),/Missing package file: LICENSE/);
-  for(const path of ['server/knowledge.mjs','server/knowledge-store.mjs','server/coverage-history.mjs','server/talk-quality.mjs','server/talk-reconcile.mjs','public/talk-review.js','public/talk-review.css','public/knowledge.js','public/knowledge.css']){
+  for(const path of ['server/knowledge.mjs','server/knowledge-store.mjs','server/coverage-history.mjs','server/talk-quality.mjs','server/talk-reconcile.mjs','server/talk-latency.mjs','server/talk-acceptance.mjs','server/talk-reports.mjs','public/talk-integrity.js','public/talk-integrity.css','public/talk-delivery.js','public/talk-review.js','public/talk-review.css','public/knowledge.js','public/knowledge.css']){
     assert.ok(pack.files.some(file=>file.path===path));
     assert.throws(()=>validateArchive(pack.files.filter(file=>file.path!==path)),/Missing package file/);
   }

@@ -97,3 +97,9 @@ test('房間順序與新封存時間不會撤回使用者確認，變更監控�
   assert.equal(el('room').value,'');assert.doesNotMatch(el('room').innerHTML,/乙/);
   assert.equal(el('confirmation').hidden,true);assert.equal(el('preview').disabled,true);
 });
+
+test('連線暫時中斷仍保留已指定聊天室以供查詢本機資料，不允許預覽補存',async()=>{
+  const {review,pick,requests,el}=fixture();await review.render({...account,status:'disconnected'});
+  assert.equal(el('room').disabled,false);pick('a/b');assert.equal(el('preview').disabled,true);
+  await el('preview').click();assert.equal(requests.filter(r=>r[1]==='POST').length,0);
+});

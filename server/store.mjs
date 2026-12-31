@@ -1,3 +1,4 @@
+import {initializeTalkLatency} from './talk-latency.mjs';
 import {initializeTalkQuality,flushTalkQuality,clearTalkQuality} from './talk-quality.mjs';
 import {initializeKnowledge} from './knowledge-store.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -39,7 +40,7 @@ export class Store {
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_archived ON messages(account_id,at)');
     this.db.exec('CREATE INDEX IF NOT EXISTS messages_unreadable ON messages(account_id,chat_id) WHERE unreadable=1');
     initializeKnowledge(this.db);
-    this.withoutWaiting(()=>initializeTalkQuality(this.db));
+    this.withoutWaiting(()=>{initializeTalkQuality(this.db);initializeTalkLatency(this.db);});
     // A process crash after dispatch leaves an unknown outcome; never resend it automatically.
     this.db.prepare("UPDATE sends SET state='unknown' WHERE state='pending'").run();
   }

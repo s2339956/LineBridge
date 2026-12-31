@@ -1,0 +1,15 @@
+.talk-integrity{min-width:0;overflow-wrap:anywhere;border-top:1px solid var(--border);padding-top:8px}
+.talk-integrity label{display:flex;align-items:flex-start;gap:7px;flex:1 1 240px;cursor:pointer}
+.talk-integrity input{margin-top:2px}
+#talk-report-frequency{width:auto;max-width:100%}
+#talk-report-state{flex:1 1 230px}
+#talk-inspect-result:empty{display:none}
+#talk-inspect-result,#talk-report-list li{padding:9px 12px;border-radius:10px;background:var(--surface-2)}
+#talk-report-list ol{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+#talk-report-list p,#talk-inspect-result p+p{margin-top:4px}
+.talk-integrity strong,#talk-report-list summary{color:var(--text)}
+@media(max-width:560px){
+  .talk-integrity .talk-row>*{flex-basis:100%}
+  .talk-integrity .btn.sm{min-height:40px;white-space:normal}
+  #talk-report-frequency{width:100%}
+}
